@@ -31,11 +31,11 @@ const USER_AGENT = "api.marko.win/2.5 (+https://api.marko.win)";
 const FIXED = [
   {
     key: "github",
-    name: "GitHub API",
+    name: "github api",
     check: "github",
     url: "http://127.0.0.1:9022/v1/github/repos",
     link: "https://api.marko.win/v1/github/repos",
-    note: "Repository data for marko.win, through the existing route.",
+    note: "repository data for marko.win, through the existing route.",
   },
   {
     key: "markowin",
@@ -43,7 +43,7 @@ const FIXED = [
     check: "http",
     url: "https://marko.win/",
     link: "https://marko.win/",
-    note: "The public site on this machine.",
+    note: "the public site on this machine.",
   },
 ];
 

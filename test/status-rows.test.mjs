@@ -46,7 +46,7 @@ test("the page has two rows and the summary counts them", async () => {
   const data = await buildSnapshot({ http });
   assert.deepEqual(
     data.services.map((row) => row.name),
-    ["GitHub API", "marko.win"]
+    ["github api", "marko.win"]
   );
   assert.equal(data.services.some((row) => /tunnel/i.test(row.name)), false);
   assert.equal(data.summary.total, 2);
