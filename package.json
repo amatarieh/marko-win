@@ -1,16 +1,18 @@
 {
   "name": "marko-win",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "private": false,
   "description": "Five independent services: marko.win, api.marko.win, status.marko.win, the protected tester.marko.win panel and alerts.marko.win.",
   "type": "module",
   "license": "MIT",
   "author": "amatarieh",
   "engines": {
-    "node": ">=20"
+    "node": ">=24.14.1 <25"
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "audit": "npm audit --audit-level=high",
+    "verify": "npm test && npm run audit && node tools/secret-audit.mjs"
   }
 }

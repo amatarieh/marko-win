@@ -61,7 +61,7 @@ test("empty channel event lists stay empty and secrets are masked", () => {
   const config = normaliseConfig({
     channels: {
       push: { enabled: true, kinds: [] },
-      discord: { enabled: true, url: "https://discord.com/api/webhooks/123/secret", kinds: [] },
+      discord: { enabled: true, url: "https://discord.com/api/webhooks/your-webhook-id/your-webhook-token", kinds: [] },
       webhook: {
         enabled: true,
         url: "https://example.test/hook?key=secret",

@@ -6,14 +6,11 @@ import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  appendFileSync,
   createReadStream,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
-  statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -24,11 +21,18 @@ import { fileURLToPath } from "node:url";
 import {
   MAX_URL_LENGTH,
   clientKey,
+  createLogger,
   createLimiter,
   hasRequestBody,
   hostAllowed,
   hostName,
+  isFormRequest,
+  isJsonRequest,
+  isPublicHttpUrl,
+  maskAddress,
   originAllowed,
+  readTextBody,
+  redact,
   securityHeaders,
 } from "../security.mjs";
 import { getServices } from "../shared/watch.mjs";
@@ -80,6 +84,7 @@ const SUBSCRIPTIONS_FILE = join(DATA, "subscriptions.json");
 const VAPID_FILE = join(DATA, "vapid.json");
 const HASH_FILE = join(DATA, "login.json");
 const INTERNAL_FILE = join(DATA, "internal.json");
+const INBOUND_FILE = join(DATA, "inbound.json");
 
 const CSP = [
   "default-src 'none'",
@@ -96,25 +101,7 @@ const CSP = [
 
 mkdirSync(DATA, { recursive: true });
 
-function rotateLog() {
-  try {
-    if (existsSync(LOG_FILE) && statSync(LOG_FILE).size > LOG_MAX_BYTES) {
-      const old = `${LOG_FILE}.1`;
-      if (existsSync(old)) unlinkSync(old);
-      renameSync(LOG_FILE, old);
-    }
-  } catch {
-    // A log we cannot rotate is not worth stopping for.
-  }
-}
-
-function log(message) {
-  try {
-    appendFileSync(LOG_FILE, `${new Date().toISOString()} alerts ${message}\n`);
-  } catch {
-    // Nothing to do if the log cannot be written.
-  }
-}
+const log = createLogger(LOG_FILE, "alerts", LOG_MAX_BYTES);
 
 function readJson(file, fallback) {
   try {
@@ -188,7 +175,16 @@ function loadInternalToken() {
   return token;
 }
 
+function loadInboundToken() {
+  const saved = readJson(INBOUND_FILE, null);
+  if (saved && typeof saved.token === "string" && saved.token.length >= 32) return saved.token;
+  const token = randomBytes(32).toString("base64url");
+  writeJson(INBOUND_FILE, { token });
+  return token;
+}
+
 const INTERNAL_TOKEN = loadInternalToken();
+const INBOUND_TOKEN = loadInboundToken();
 
 /* ---------- login attempts ---------- */
 
@@ -342,23 +338,25 @@ function sendRedirect(res, location, extra = {}) {
 }
 
 function sendNotFound(res) {
-  sendText(res, 404, "Not found.");
+  sendText(res, 404, "not found.");
 }
 
-async function readBody(req) {
-  return new Promise((resolveBody, reject) => {
-    let body = "";
-    req.setEncoding("utf8");
-    req.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > MAX_BODY) {
-        reject(new Error("too_large"));
-        req.destroy();
-      }
-    });
-    req.on("end", () => resolveBody(body));
-    req.on("error", reject);
-  });
+function sendTooMany(res, retryAfter) {
+  const seconds = String(Math.max(1, Math.min(3600, retryAfter || 1)));
+  res.writeHead(429, headers({
+    "Retry-After": seconds,
+    "Content-Type": "text/plain; charset=utf-8",
+  }));
+  res.end("too many requests, try again later.");
+}
+
+function publicEvent(entry) {
+  if (!entry) return null;
+  const fields = { ...(entry.fields || {}) };
+  for (const key of Object.keys(fields)) {
+    if (/client|address/i.test(key)) fields[key] = maskAddress(fields[key]);
+  }
+  return { ...entry, fields };
 }
 
 function parseForm(body) {
@@ -408,6 +406,11 @@ const limiter = createLimiter({
   sustainedLimit: 240,
   sustainedWindowMs: 60 * 1000,
 });
+
+const loginLimiter = createLimiter({ burstLimit: 10, burstWindowMs: 60 * 1000, sustainedLimit: 20, sustainedWindowMs: 15 * 60 * 1000 });
+const testLimiter = createLimiter({ burstLimit: 5, burstWindowMs: 60 * 1000, sustainedLimit: 10, sustainedWindowMs: 15 * 60 * 1000 });
+const inboundLimiter = createLimiter({ burstLimit: 10, burstWindowMs: 60 * 1000, sustainedLimit: 30, sustainedWindowMs: 15 * 60 * 1000 });
+const changeLimiter = createLimiter({ burstLimit: 10, burstWindowMs: 60 * 1000, sustainedLimit: 30, sustainedWindowMs: 15 * 60 * 1000 });
 
 function authFor(req) {
   return sessionFor(req);
@@ -1126,7 +1129,7 @@ function overview(session) {
     mutes: config.mutes,
     maintenance: config.maintenance,
     eventKinds: EVENT_KINDS.map((kind) => ({ key: kind, label: EVENT_LABELS[kind], level: EVENT_LEVELS[kind] })),
-    history: history.slice(0, 200),
+    history: history.slice(0, 200).map(publicEvent),
     pushCount: subscriptions.length,
     vapidPublicKey: vapid.publicKey,
     now: formatTime(),
@@ -1214,29 +1217,28 @@ async function handler(req, res) {
   const path = pathOf(req.url);
 
   if (!hostAllowed(req) || !expectedHost(req)) {
-    sendText(res, 421, "This host is not served here.");
+    sendText(res, 421, "this host is not served here.");
     return;
   }
   if (!originAllowed(req)) {
-    sendText(res, 403, "This origin is not allowed.");
+    sendText(res, 403, "this origin is not allowed.");
     return;
   }
   if (String(req.url || "").length > MAX_URL_LENGTH) {
-    sendText(res, 414, "The address is too long.");
+    sendText(res, 414, "the address is too long.");
     return;
   }
 
   const key = clientKey(req);
   const verdict = limiter.check(key);
   if (!verdict.ok) {
-    res.writeHead(429, headers({ "Retry-After": String(verdict.retryAfter), "Content-Type": "text/plain; charset=utf-8" }));
-    res.end("Too many requests. Try again later.");
+    sendTooMany(res, verdict.retryAfter);
     return;
   }
 
   if (method === "GET" || method === "HEAD") {
     if (path === "/health") {
-      sendJson(res, 200, { ok: true, service: "alerts.marko.win", status: "up", version: VERSION, uptime: Math.round(process.uptime()) });
+      sendJson(res, 200, { ok: true });
       return;
     }
     if (path === "/api/public/summary") {
@@ -1248,7 +1250,7 @@ async function handler(req, res) {
           version: VERSION,
           uptime: Math.round(process.uptime()),
           port: PORT,
-          latestEvent: history[0] || null,
+          latestEvent: publicEvent(history[0]),
           pushCount: subscriptions.length,
         },
       });
@@ -1261,7 +1263,7 @@ async function handler(req, res) {
     if (path === "/api/public/events") {
       const raw = queryValue(req, "limit");
       const limit = raw === null ? 20 : Math.min(200, Math.max(1, Number.parseInt(raw, 10) || 20));
-      const events = history.slice(0, limit);
+      const events = history.slice(0, limit).map(publicEvent);
       sendJson(res, 200, { ok: true, count: events.length, events });
       return;
     }
@@ -1279,7 +1281,7 @@ async function handler(req, res) {
     if (path === "/api/overview") {
       const session = authFor(req);
       if (!session) {
-        sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "Sign in first." } });
+        sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "sign in first." } });
         return;
       }
       sendJson(res, 200, overview(session), refreshCookie(session));
@@ -1307,37 +1309,56 @@ async function handler(req, res) {
 
   if (method !== "POST") {
     res.writeHead(405, headers({ Allow: "GET, HEAD, POST", "Content-Type": "text/plain; charset=utf-8" }));
-    res.end("Only GET, HEAD and POST are allowed.");
+    res.end("only get, head and post are allowed.");
     return;
   }
   if (!hasRequestBody(req)) {
-    sendText(res, 413, "A request body is required.");
+    sendText(res, 413, "a request body is required.");
+    return;
+  }
+
+  const routeLimiter = path === "/login"
+    ? loginLimiter
+    : path === "/api/inbound"
+      ? inboundLimiter
+      : path.startsWith("/api/test") || path === "/internal/test"
+        ? testLimiter
+        : changeLimiter;
+  const routeVerdict = routeLimiter.check(key);
+  if (!routeVerdict.ok) {
+    sendTooMany(res, routeVerdict.retryAfter);
+    return;
+  }
+
+  if (path === "/login" ? !isFormRequest(req) : !isJsonRequest(req)) {
+    req.resume();
+    sendText(res, 415, path === "/login" ? "send a form body." : "send json.");
     return;
   }
 
   let body;
   try {
-    body = await readBody(req);
+    body = await readTextBody(req, MAX_BODY);
   } catch {
-    sendText(res, 413, "The request is too large.");
+    sendText(res, 413, "the request is too large.");
     return;
   }
 
   if (path === "/internal/test") {
     if (!sameToken(String(req.headers["x-alerts-internal"] || ""), INTERNAL_TOKEN)) {
-      sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "The request was refused." } });
+      sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "the request was refused." } });
       return;
     }
     let payload = {};
     try {
       payload = body.trim() ? JSON.parse(body) : {};
     } catch {
-      sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "The request was not understood." } });
+      sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "the request was not understood." } });
       return;
     }
     const channel = payload && typeof payload.channel === "string" ? payload.channel : "";
     if (channel && !["push", "discord", "webhook"].includes(channel)) {
-      sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "That channel does not exist." } });
+      sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "that channel does not exist." } });
       return;
     }
     const entry = await emitEvent({
@@ -1357,11 +1378,11 @@ async function handler(req, res) {
   if (path === "/login") {
     const attempt = attemptState(key);
     if (attempt.blocked) {
-      log(`blocked pin attempt from ${key}`);
+      log(`blocked pin attempt from ${maskAddress(key)}`);
       void emitEvent({
         kind: "pin_lockout", service: "alerts.marko.win", state: "critical", level: "critical",
         message: "pin lockout is still active for a client",
-        fields: { client: key, "last check": formatTime() },
+        fields: { client: maskAddress(key), "last check": formatTime() },
       });
       sendHtml(res, 429, await loginPage("too many wrong tries, try again in 15 minutes."), { "Retry-After": String(attempt.retryAfter || 1) });
       return;
@@ -1374,17 +1395,17 @@ async function handler(req, res) {
     }
     if (!/^\d{6}$/.test(pin) || !checkPin(pin, hash)) {
       const state = failedAttempt(key);
-      log(`failed pin from ${key}`);
+      log(`failed pin from ${maskAddress(key)}`);
       void emitEvent({
         kind: "wrong_pin", service: "alerts.marko.win", state: "warn", level: "warn",
         message: "a client entered a wrong pin",
-        fields: { client: key, "last check": formatTime() },
+        fields: { client: maskAddress(key), "last check": formatTime() },
       });
       if (state.locked) {
         void emitEvent({
           kind: "pin_lockout", service: "alerts.marko.win", state: "critical", level: "critical",
           message: "a client is locked out after repeated wrong pins",
-          fields: { client: key, "last check": formatTime() },
+          fields: { client: maskAddress(key), "last check": formatTime() },
         });
         sendHtml(res, 429, await loginPage("too many wrong tries, try again in 15 minutes."), { "Retry-After": String(state.retryAfter || 900) });
         return;
@@ -1399,22 +1420,26 @@ async function handler(req, res) {
       void emitEvent({
         kind: "new_address_signin", service: "alerts.marko.win", state: "warn", level: "warn",
         message: "a new client address signed in",
-        fields: { client: key, "last check": formatTime() },
+        fields: { client: maskAddress(key), "last check": formatTime() },
       });
     }
     attempts.delete(key);
+    const oldSession = sessionFor(req);
+    if (oldSession) sessions.delete(oldSession.id);
     const session = newSession();
     sendRedirect(res, "/", { "Set-Cookie": sessionCookie(session.id) });
     return;
   }
 
   const session = authFor(req);
-  if (!session) {
-    sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "Sign in first." } });
+  const inboundSecret = path === "/api/inbound" ? String(req.headers["x-alerts-inbound"] || "") : "";
+  const secretOk = Boolean(inboundSecret) && sameToken(inboundSecret, INBOUND_TOKEN);
+  if (!session && !secretOk) {
+    sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "sign in first." } });
     return;
   }
-  if (!sameToken(String(req.headers["x-csrf"] || ""), session.csrf)) {
-    sendJson(res, 403, { ok: false, error: { code: "bad_csrf", message: "The request was refused." } });
+  if (session && !secretOk && !sameToken(String(req.headers["x-csrf"] || ""), session.csrf)) {
+    sendJson(res, 403, { ok: false, error: { code: "bad_csrf", message: "the request was refused." } });
     return;
   }
 
@@ -1428,7 +1453,7 @@ async function handler(req, res) {
   try {
     payload = JSON.parse(body);
   } catch {
-    sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "The request was not understood." } });
+    sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "the request was not understood." } });
     return;
   }
 
@@ -1437,7 +1462,7 @@ async function handler(req, res) {
       await saveChannelConfig(payload);
       sendJson(res, 200, { ok: true, config: publicChannelConfig(config), thresholds: config.thresholds, mutes: config.mutes, maintenance: config.maintenance }, refreshCookie(session));
     } catch (error) {
-      sendJson(res, 400, { ok: false, error: { code: "bad_config", message: error.message } }, refreshCookie(session));
+      sendJson(res, 400, { ok: false, error: { code: "bad_config", message: String(error.message || "the request was refused.").toLowerCase() } }, refreshCookie(session));
     }
     return;
   }
@@ -1445,7 +1470,7 @@ async function handler(req, res) {
   if (path === "/api/subscribe") {
     const subscription = payload && payload.subscription;
     if (!validSubscription(subscription)) {
-      sendJson(res, 400, { ok: false, error: { code: "bad_subscription", message: "This browser subscription is not valid." } }, refreshCookie(session));
+      sendJson(res, 400, { ok: false, error: { code: "bad_subscription", message: "this browser subscription is not valid." } }, refreshCookie(session));
       return;
     }
     const endpoint = subscription.endpoint;
@@ -1458,6 +1483,11 @@ async function handler(req, res) {
   }
 
   if (path === "/api/inbound") {
+    const candidate = payload && (payload.url || payload["public url"] || (payload.fields && (payload.fields.url || payload.fields["public url"])));
+    if (candidate && !(await isPublicHttpUrl(candidate))) {
+      sendJson(res, 400, { ok: false, error: { code: "bad_url", message: "the inbound url is not allowed." } }, session ? refreshCookie(session) : {});
+      return;
+    }
     const kind = payload && payload.kind === "inbound_alert" ? "inbound_alert" : "custom_check";
     const level = LEVELS.includes(payload && payload.level) ? payload.level : "info";
     const entry = await emitEvent({
@@ -1472,14 +1502,14 @@ async function handler(req, res) {
       ok: true,
       channels: entry ? entry.channels : [],
       message: entry && entry.channels.length ? `sent to ${entry.channels.join(", ")}` : "recorded without a channel",
-    }, refreshCookie(session));
+    }, session ? refreshCookie(session) : {});
     return;
   }
 
   if (path === "/api/test" || path === "/api/test-all") {
     const channel = path === "/api/test" ? String(payload.channel || "") : "";
     if (channel && !["push", "discord", "webhook"].includes(channel)) {
-      sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "That channel does not exist." } }, refreshCookie(session));
+      sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "that channel does not exist." } }, refreshCookie(session));
       return;
     }
     const entry = await emitEvent({
@@ -1501,7 +1531,7 @@ async function handler(req, res) {
 
 const server = createServer((req, res) => {
   handler(req, res).catch(() => {
-    if (!res.headersSent) sendText(res, 500, "The request failed.");
+    if (!res.headersSent) sendText(res, 500, "the request failed.");
     else res.destroy();
   });
 });
@@ -1522,8 +1552,6 @@ server.on("clientError", (_error, socket) => {
 server.on("error", (error) => {
   log(`port ${PORT}: ${error.code === "EADDRINUSE" ? "already in use" : error.message}`);
 });
-
-rotateLog();
 
 server.listen(PORT, BIND, () => {
   log(`listening on ${BIND}:${PORT}`);

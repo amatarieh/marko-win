@@ -1,11 +1,11 @@
 #!/bin/sh
-# Blocks a push when a secret is in the files git tracks.
+# Blocks a push when a secret is in the tree or anywhere in history.
 #
 # Enable once per clone:   git config core.hooksPath .githooks
 # Run by hand:             node tools/secret-audit.mjs
 #
-# The audit reads tracked files only, prints file and line, and never prints
-# the value it found.
+# The audit reads tracked files and every reachable history blob, prints the
+# path and line, and never prints the value it found.
 
 set -eu
 

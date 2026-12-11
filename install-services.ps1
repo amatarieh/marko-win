@@ -21,8 +21,12 @@ if (-not (Test-Path $nssm)) { throw "nssm.exe was not found at $nssm" }
 if (-not $node) { throw 'node.exe was not found on PATH. Install Node.js first.' }
 
 New-Item -ItemType Directory -Force $data, $testerData, $logs | Out-Null
+$serviceAccount = 'NT AUTHORITY\LocalService'
+$serviceSid = '*S-1-5-19'
+# The code is read only for the service account. Data and logs are writable.
+icacls $root /grant "${serviceSid}:(OI)(CI)RX" /T | Out-Null
 foreach ($folder in @($data, $testerData, $logs)) {
-  icacls $folder /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+  icacls $folder /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' "${serviceSid}:(OI)(CI)M" | Out-Null
 }
 
 function Remove-OldService($name) {
@@ -52,6 +56,7 @@ function Install-Role($name, $display, $description, $entry, $role, $port, $envi
   & $nssm set $name Description $description
   & $nssm set $name Start SERVICE_AUTO_START
   & $nssm set $name AppEnvironmentExtra $environment
+  & $nssm set $name ObjectName $serviceAccount
   & $nssm set $name AppStdout $stdout
   & $nssm set $name AppStderr $stdout
   & $nssm set $name AppRotateFiles 0

@@ -1,0 +1,20 @@
+{
+  "channels": {
+    "discord": {
+      "enabled": false,
+      "url": "your-discord-webhook-url-here"
+    },
+    "webhook": {
+      "enabled": false,
+      "url": "your-webhook-url-here",
+      "headerName": "your-header-name-here",
+      "headerValue": "your-header-value-here"
+    }
+  },
+  "thresholds": {
+    "diskFreePercent": 10,
+    "memoryPercent": 90,
+    "cpuPercent": 85,
+    "cpuSustainedSeconds": 60
+  }
+}

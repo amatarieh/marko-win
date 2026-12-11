@@ -2,8 +2,8 @@
   {
     "name": "Example extra service",
     "check": "http",
-    "url": "http://127.0.0.1:3000/health",
-    "link": "https://example.marko.win/",
+    "url": "https://your-service-url-here/health",
+    "link": "https://your-service-link-here/",
     "note": "Every entry in apis.json is checked with a plain GET. The four built-in services are checked in api/services.mjs."
   }
 ]

@@ -22,6 +22,8 @@ if (-not (Test-Path $nssm)) { throw "nssm.exe was not found at $nssm" }
 if (-not (Test-Path $server)) { throw "server.mjs was not found at $server" }
 if (-not $node) { throw 'node.exe was not found on PATH. Install Node.js first.' }
 
+icacls $root /grant '*S-1-5-19:(OI)(CI)RX' /T | Out-Null
+
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
   & $nssm stop $serviceName | Out-Null
@@ -45,6 +47,7 @@ if ($existing) {
 & $nssm install $serviceName $node
 & $nssm set $serviceName AppParameters $server
 & $nssm set $serviceName AppDirectory $root
+& $nssm set $serviceName ObjectName 'NT AUTHORITY\LocalService'
 & $nssm set $serviceName DisplayName 'marko.win site'
 & $nssm set $serviceName Description 'Serves marko.win on port 8080, and the status and API pages on port 9022.'
 & $nssm set $serviceName Start SERVICE_AUTO_START

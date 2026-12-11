@@ -30,7 +30,11 @@ if (-not $node) { throw 'node.exe was not found on PATH.' }
 if (-not (Test-Path $testerHash)) { throw "The tester login hash was not found at $testerHash." }
 
 New-Item -ItemType Directory -Force $alertsData, $logs | Out-Null
-icacls $alertsData /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+$serviceAccount = 'NT AUTHORITY\LocalService'
+$serviceSid = '*S-1-5-19'
+icacls $root /grant "${serviceSid}:(OI)(CI)RX" /T | Out-Null
+icacls $alertsData /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' "${serviceSid}:(OI)(CI)M" | Out-Null
+icacls $logs /grant "${serviceSid}:(OI)(CI)M" | Out-Null
 if (-not (Test-Path $alertsHash)) {
   Copy-Item -LiteralPath $testerHash -Destination $alertsHash
   icacls $alertsHash /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F' | Out-Null
@@ -60,6 +64,7 @@ $stdout = Join-Path $logs 'alerts-stdout.log'
 & $nssm set markoAlerts Description 'Sends service, power and server alerts from port 9035.'
 & $nssm set markoAlerts Start SERVICE_AUTO_START
 & $nssm set markoAlerts AppEnvironmentExtra "MARKO_PORT=9035`r`nMARKO_LOG=$logs\alerts.log`r`nMARKO_DATA_DIR=$data`r`nMARKO_ALERTS_DATA=$alertsData"
+& $nssm set markoAlerts ObjectName $serviceAccount
 & $nssm set markoAlerts AppStdout $stdout
 & $nssm set markoAlerts AppStderr $stdout
 & $nssm set markoAlerts AppRotateFiles 0

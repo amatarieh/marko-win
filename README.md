@@ -60,7 +60,7 @@ state immediately after expiry.
 | GET, HEAD | `/` | API index |
 | GET, HEAD | `/docs`, `/docs/`, `/docs.html` | API docs |
 | GET, HEAD | `/status` | `302` to `https://status.marko.win` |
-| GET, HEAD | `/v1/health` | Service, token, account and rate limit state |
+| GET, HEAD | `/v1/health` | A small `{ "ok": true }` answer |
 | GET, HEAD | `/v1/status` | The two public checks |
 | GET, HEAD | `/v1/services/<key>` | Detail for one row, `404` for an unknown key |
 | GET, HEAD | `/v1/github/repos` | Repository list, `502` when GitHub fails and no copy exists |
@@ -83,7 +83,8 @@ an unknown `Host` and `403` for an unknown `Origin`.
 
 - One password. Only a salted `scrypt` hash is stored, outside the repository,
   in `C:\ProgramData\marko-win\tester\login.json`. The file is readable only by
-  `SYSTEM` and `Administrators`; the service runs as `LocalSystem`.
+  `SYSTEM`, `Administrators` and the service account. The services run as
+  `NT AUTHORITY\LocalService`, never as an administrator.
 - Login is limited to 5 tries per 15 minutes per address, then a 15 minute
   lockout. A wrong password gets one sentence and never says which part failed.
   The hash comparison uses `crypto.timingSafeEqual`.
@@ -116,7 +117,7 @@ Remove-Variable plain
 Then restrict the folder:
 
 ```powershell
-icacls C:\ProgramData\marko-win\tester /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'
+icacls C:\ProgramData\marko-win\tester /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'NT AUTHORITY\LocalService:(OI)(CI)M'
 ```
 
 Never put the plain password in the repository, a log, an error message or a
@@ -174,7 +175,10 @@ day uptime milestones are also reported.
   worker shows the notification when the page is closed.
 
 Data lives in `C:\ProgramData\marko-win\alerts`. The four older services and
-their ports are not changed by `install-alerts.ps1`.
+their ports are not changed by `install-alerts.ps1`. The example alert config is
+`alerts/config.example.json`; every value is a placeholder. The runtime config
+is not in git. `api/apis.json` is also ignored; use `api/apis.example.json` as
+the template.
 
 ## Windows services
 
@@ -210,7 +214,51 @@ Do not use `nssm restart`: it can leave a service in `Stop Pending`. Use
 | markoAlerts | `MARKO_PORT=9035`, `MARKO_LOG=...\alerts.log`, `MARKO_DATA_DIR=...\data`, `MARKO_ALERTS_DATA=C:\ProgramData\marko-win\alerts` |
 
 `MARKO_GITHUB_TOKEN` is optional and machine-wide. It is read by the API
-process only, never written to disk or returned in a response.
+process only, never written to disk or returned in a response. Copy
+`.env.example` to `.env` on the machine and replace every placeholder. Never
+commit `.env`.
+
+The services use the built-in `NT AUTHORITY\LocalService` account. The install
+scripts grant that account read and execute on the code, and write only on the
+log and data folders. The services bind to `127.0.0.1` only. The Cloudflare
+tunnel is the only public path.
+
+## Security checks
+
+Every response carries a strict Content-Security-Policy without inline script
+or a wildcard, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`,
+`Permissions-Policy` and `Strict-Transport-Security`.
+
+POST routes check the body type and a hard size limit. They answer `415` for a
+wrong type and `413` for an oversized body. The PIN, test, inbound and state
+change routes have per-address limits. A client cannot reset a limit with
+`X-Forwarded-For`; only Cloudflare's address header is trusted, and only from
+the loopback tunnel.
+
+Sessions use 32 random bytes, rotate on sign in, end on sign out or after 30
+minutes idle, and carry a CSRF token for every state change. The PIN and the
+inbound secret use constant-time compares. Webhook URLs, header values and
+inbound secrets are masked in responses and scrubbed from logs. Logs keep the
+first part of an address only.
+
+Custom checks and `/api/inbound` never fetch a URL. A URL in an inbound event
+must resolve to a public address; loopback, link-local and private ranges are
+refused. Webhook delivery has a timeout and never stops the other channels.
+
+The event history, VAPID pair, PIN hash, channel secret, internal token and
+inbound secret live in `C:\ProgramData\marko-win\alerts` and are git ignored.
+
+```bash
+npm ci
+npm test
+npm run audit
+node tools/secret-audit.mjs
+```
+
+`npm run audit` fails on a high or critical advisory. `tools/secret-audit.mjs`
+reads the tracked tree and every blob in history. It prints only the path, the
+line and the kind of match. A clean run names the number of files and history
+blobs checked.
 
 ### Logs
 
@@ -285,8 +333,8 @@ node tools/secret-audit.mjs
 ```
 
 The suite covers the two status rows, detail rows, override expiry, the alert
-state changes, cooldown, masking, message bodies and VAPID encryption. It does
-not touch the network.
+state changes, cooldown, masking, message bodies, VAPID encryption and the
+shared security helpers. It does not touch the network.
 
 ## Known limits
 

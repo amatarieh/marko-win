@@ -213,7 +213,7 @@
     }
 
     if (name === "discord") {
-      var placeholder = channel.url || "https://discord.com/api/webhooks/...";
+      var placeholder = channel.url || "https://discord.com/api/webhooks/your-webhook-id/your-webhook-token...";
       card.appendChild(field("webhook url", urlInput("discord-url", "discord", placeholder)));
       card.appendChild(note(channel.urlSaved ? "saved url: " + channel.url + ". leave the field empty to keep it." : "no url saved."));
       var discordTest = el("button", "button button-quiet");

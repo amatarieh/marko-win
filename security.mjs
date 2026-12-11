@@ -4,6 +4,8 @@
 // Nothing here logs a client address. Addresses live only in memory, as the
 // keys of the rate limiter.
 
+import { appendFileSync, existsSync, renameSync, statSync, unlinkSync } from "node:fs";
+
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const IPV6 = /^[0-9a-fA-F:.]{2,45}$/;
 
@@ -13,6 +15,35 @@ const BAN_STRIKES = 3;
 const STRIKE_WINDOW_MS = 2 * 60 * 1000;
 
 export const MAX_URL_LENGTH = 1024;
+
+// One log writer for every service. It masks addresses and URLs, and it
+// rotates at the size limit so a log cannot fill the disk.
+export function createLogger(file, tag, maxBytes = 256 * 1024) {
+  let lastCheck = 0;
+  function rotate() {
+    try {
+      if (!existsSync(file) || statSync(file).size <= maxBytes) return;
+      const old = `${file}.1`;
+      if (existsSync(old)) unlinkSync(old);
+      renameSync(file, old);
+    } catch {
+      // A log that cannot rotate must not stop the service.
+    }
+  }
+  rotate();
+  return function log(message) {
+    try {
+      const now = Date.now();
+      if (now - lastCheck > 1000) {
+        lastCheck = now;
+        rotate();
+      }
+      appendFileSync(file, `${new Date().toISOString()} ${tag} ${redact(message)}\n`);
+    } catch {
+      // Nothing to do if the log cannot be written.
+    }
+  };
+}
 
 const ALLOWED_HOSTS = new Set(["marko.win", "status.marko.win", "api.marko.win", "tester.marko.win", "alerts.marko.win", "localhost", "127.0.0.1"]);
 
@@ -63,22 +94,125 @@ export function isLoopback(req) {
   return peer === "127.0.0.1" || peer === "::1" || peer === "local";
 }
 
-// The tunnel connects from this machine. For a loopback peer, trust the
-// address the tunnel reports, but only when it looks like an IP. Otherwise
-// fall back to the socket address.
+// The tunnel connects from this machine. Only Cloudflare's own header is
+// trusted, and only from a loopback peer. A client cannot change that header
+// through the tunnel, so it cannot reset a lockout by adding another header.
 export function clientKey(req) {
   if (isLoopback(req)) {
     const direct = headerValue(req, "cf-connecting-ip");
     if (isValidIp(direct)) return direct.trim();
-
-    const forwarded = headerValue(req, "x-forwarded-for");
-    if (typeof forwarded === "string") {
-      const first = forwarded.split(",")[0].trim();
-      if (isValidIp(first)) return first;
-    }
   }
   const peer = peerAddress(req);
   return isValidIp(peer) ? peer : "local";
+}
+
+// Keep the first part of an address for a log or a public event.
+export function maskAddress(value) {
+  const text = String(value || "").trim();
+  if (!text || text === "local") return "local";
+  if (text.includes(":")) {
+    const parts = text.split(":").filter(Boolean);
+    return parts.length > 3 ? `${parts.slice(0, 3).join(":")}:****` : "local";
+  }
+  const parts = text.split(".");
+  if (parts.length === 4) return `${parts[0]}.${parts[1]}.*.*`;
+  return "local";
+}
+
+// Remove URLs and address tails from a log message.
+export function redact(value) {
+  return String(value || "")
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[url]")
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (item) => maskAddress(item))
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[address]");
+}
+
+const PRIVATE_IPV4 = [
+  [/^10\./, true],
+  [/^127\./, true],
+  [/^169\.254\./, true],
+  [/^172\.(1[6-9]|2\d|3[01])\./, true],
+  [/^192\.168\./, true],
+  [/^0\./, true],
+];
+
+export function isPrivateAddress(value) {
+  const text = String(value || "").trim().toLowerCase();
+  if (!isValidIp(text)) return true;
+  if (text.includes(":")) {
+    return text === "::1" || text === "::" || /^f[cd][0-9a-f]{2}:/.test(text) || /^fe[89ab][0-9a-f]:/.test(text);
+  }
+  return PRIVATE_IPV4.some(([pattern]) => pattern.test(text));
+}
+
+export async function isPublicHttpUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value || "").trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
+  if (isValidIp(host)) return !isPrivateAddress(host);
+  const { lookup } = await import("node:dns/promises");
+  try {
+    const answers = await lookup(host, { all: true });
+    return answers.length > 0 && answers.every((item) => !isPrivateAddress(item.address));
+  } catch {
+    return false;
+  }
+}
+
+export function isJsonRequest(req) {
+  const type = String(headerValue(req, "content-type") || "").toLowerCase().split(";")[0].trim();
+  return type === "application/json" || type.endsWith("+json");
+}
+
+export function isFormRequest(req) {
+  const type = String(headerValue(req, "content-type") || "").toLowerCase().split(";")[0].trim();
+  return type === "application/x-www-form-urlencoded" || type === "multipart/form-data";
+}
+
+export class BodyError extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+
+// Read a request body with a hard cap. An oversized body is drained, so the
+// 413 answer can still reach the client.
+export function readTextBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(headerValue(req, "content-length") || 0);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume();
+      reject(new BodyError("too_large"));
+      return;
+    }
+
+    let size = 0;
+    let tooLarge = false;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      if (tooLarge) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        reject(new BodyError("too_large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", () => reject(new BodyError("read_failed")));
+  });
 }
 
 export function hostName(req) {

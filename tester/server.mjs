@@ -3,20 +3,25 @@
 // DNS or the tunnel.
 
 import { createServer } from "node:http";
-import { createReadStream, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { appendFileSync } from "node:fs";
 import {
   MAX_URL_LENGTH,
   clientKey,
+  createLogger,
   createLimiter,
   hasRequestBody,
   hostAllowed,
   hostName,
+  isFormRequest,
+  isJsonRequest,
+  maskAddress,
   originAllowed,
+  readTextBody,
+  redact,
   securityHeaders,
 } from "../security.mjs";
 import { STATES, WATCHED, readOverrideFile } from "../shared/watch.mjs";
@@ -57,27 +62,7 @@ const CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-function rotateLog() {
-  try {
-    if (existsSync(LOG_FILE) && statSync(LOG_FILE).size > LOG_MAX_BYTES) {
-      const old = `${LOG_FILE}.1`;
-      if (existsSync(old)) unlinkSync(old);
-      renameSync(LOG_FILE, old);
-    }
-  } catch {
-    // A log we cannot rotate is not worth stopping for.
-  }
-}
-
-function log(message) {
-  try {
-    appendFileSync(LOG_FILE, `${new Date().toISOString()} tester ${message}\n`);
-  } catch {
-    // Nothing to do if the log cannot be written.
-  }
-}
-
-rotateLog();
+const log = createLogger(LOG_FILE, "tester", LOG_MAX_BYTES);
 
 function pathOf(url) {
   const raw = String(url || "/");
@@ -120,7 +105,13 @@ function sendRedirect(res, location, extra = {}) {
 }
 
 function sendNotFound(res) {
-  sendText(res, 404, "Not found.");
+  sendText(res, 404, "not found.");
+}
+
+function sendTooMany(res, retryAfter) {
+  const seconds = String(Math.max(1, Math.min(3600, retryAfter || 1)));
+  res.writeHead(429, headers({ "Retry-After": seconds, "Content-Type": "text/plain; charset=utf-8" }));
+  res.end("too many requests, try again later.");
 }
 
 function expectedHost(req) {
@@ -141,22 +132,6 @@ async function sendFile(res, file, type, method = "GET") {
   } catch {
     sendNotFound(res);
   }
-}
-
-async function readBody(req) {
-  return new Promise((resolveBody, reject) => {
-    let body = "";
-    req.setEncoding("utf8");
-    req.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > MAX_BODY) {
-        reject(new Error("too_large"));
-        req.destroy();
-      }
-    });
-    req.on("end", () => resolveBody(body));
-    req.on("error", reject);
-  });
 }
 
 function parseForm(body) {
@@ -338,6 +313,9 @@ const limiter = createLimiter({
   sustainedWindowMs: 60 * 1000,
 });
 
+const loginLimiter = createLimiter({ burstLimit: 10, burstWindowMs: 60 * 1000, sustainedLimit: 20, sustainedWindowMs: 15 * 60 * 1000 });
+const actionLimiter = createLimiter({ burstLimit: 10, burstWindowMs: 60 * 1000, sustainedLimit: 30, sustainedWindowMs: 15 * 60 * 1000 });
+
 function allowedOrigin(req) {
   return originAllowed(req);
 }
@@ -347,16 +325,16 @@ async function handler(req, res) {
   const path = pathOf(req.url);
 
   if (!hostAllowed(req) || !expectedHost(req)) {
-    sendText(res, 421, "This host is not served here.");
+    sendText(res, 421, "this host is not served here.");
     return;
   }
   if (!allowedOrigin(req)) {
-    log(`origin rejected: ${String(req.headers.origin || "")}`);
-    sendText(res, 403, "This origin is not allowed.");
+    log(`origin rejected: ${maskAddress(String(req.headers.origin || ""))}`);
+    sendText(res, 403, "this origin is not allowed.");
     return;
   }
   if (String(req.url || "").length > MAX_URL_LENGTH) {
-    sendText(res, 414, "The address is too long.");
+    sendText(res, 414, "the address is too long.");
     return;
   }
 
@@ -364,8 +342,7 @@ async function handler(req, res) {
   if (method === "GET" || method === "HEAD") {
     const verdict = limiter.check(key);
     if (!verdict.ok) {
-      res.writeHead(429, headers({ "Retry-After": String(verdict.retryAfter), "Content-Type": "text/plain; charset=utf-8" }));
-      res.end("Too many requests. Try again in " + verdict.retryAfter + " seconds.");
+      sendTooMany(res, verdict.retryAfter);
       return;
     }
 
@@ -398,14 +375,14 @@ async function handler(req, res) {
     if (path === "/api/overrides") {
       const session = sessionFor(req);
       if (!session) {
-        sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "Sign in first." } });
+        sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "sign in first." } });
         return;
       }
       sendJson(res, 200, await panelData(session.csrf), { "Set-Cookie": sessionCookie(session.id) });
       return;
     }
     if (path === "/health") {
-      sendJson(res, 200, { ok: true, service: "tester.marko.win", status: "up", version: VERSION_PACKAGE });
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -429,20 +406,33 @@ async function handler(req, res) {
 
   if (method !== "POST") {
     res.writeHead(405, headers({ Allow: "GET, HEAD, POST", "Content-Type": "text/plain; charset=utf-8" }));
-    res.end("Only GET, HEAD and POST are allowed.");
+    res.end("only get, head and post are allowed.");
     return;
   }
 
   if (!hasRequestBody(req)) {
-    sendText(res, 413, "A request body is required.");
+    sendText(res, 413, "a request body is required.");
+    return;
+  }
+
+  const routeLimiter = path === "/login" ? loginLimiter : actionLimiter;
+  const routeVerdict = routeLimiter.check(key);
+  if (!routeVerdict.ok) {
+    sendTooMany(res, routeVerdict.retryAfter);
+    return;
+  }
+
+  if (path === "/login" ? !isFormRequest(req) : !isJsonRequest(req)) {
+    req.resume();
+    sendText(res, 415, path === "/login" ? "send a form body." : "send json.");
     return;
   }
 
   let body;
   try {
-    body = await readBody(req);
+    body = await readTextBody(req, MAX_BODY);
   } catch {
-    sendText(res, 413, "The request is too large.");
+    sendText(res, 413, "the request is too large.");
     return;
   }
 
@@ -466,6 +456,8 @@ async function handler(req, res) {
     }
 
     attempts.delete(key);
+    const oldSession = sessionFor(req);
+    if (oldSession) sessions.delete(oldSession.id);
     const session = newSession();
     sendRedirect(res, "/", { "Set-Cookie": sessionCookie(session.id) });
     return;
@@ -473,13 +465,13 @@ async function handler(req, res) {
 
   const session = sessionFor(req);
   if (!session) {
-    sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "Sign in first." } });
+    sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "sign in first." } });
     return;
   }
 
   const token = String(req.headers["x-csrf"] || "");
   if (!sameToken(token, session.csrf)) {
-    sendJson(res, 403, { ok: false, error: { code: "bad_csrf", message: "The request was refused." } });
+    sendJson(res, 403, { ok: false, error: { code: "bad_csrf", message: "the request was refused." } });
     return;
   }
 
@@ -494,12 +486,12 @@ async function handler(req, res) {
     try {
       payload = JSON.parse(body);
     } catch {
-      sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "The request was not understood." } });
+      sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "the request was not understood." } });
       return;
     }
     const keyName = String(payload.key || "");
     if (!WATCHED.some((service) => service.key === keyName)) {
-      sendJson(res, 400, { ok: false, error: { code: "unknown_service", message: "That service is not watched here." } });
+      sendJson(res, 400, { ok: false, error: { code: "unknown_service", message: "that service is not watched here." } });
       return;
     }
 
@@ -510,7 +502,7 @@ async function handler(req, res) {
       const state = String(payload.state || "");
       const seconds = Math.floor(Number(payload.seconds));
       if (!STATES.includes(state) || !Number.isFinite(seconds) || seconds < 1 || seconds > 86400) {
-        sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "Choose a state and 1 to 86400 seconds." } });
+        sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "choose a state and 1 to 86400 seconds." } });
         return;
       }
       data[keyName] = { state, until: Date.now() + seconds * 1000 };
@@ -527,7 +519,7 @@ async function handler(req, res) {
 const server = createServer((req, res) => {
   handler(req, res).catch((error) => {
     log(`request failed: ${error && error.code ? error.code : "internal"}`);
-    if (!res.headersSent) sendText(res, 500, "The request failed.");
+    if (!res.headersSent) sendText(res, 500, "the request failed.");
     else res.destroy();
   });
 });

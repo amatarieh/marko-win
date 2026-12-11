@@ -6,6 +6,8 @@ logs/
 alerts/data/
 alerts/*.json
 !alerts/package.json
+!alerts/config.example.json
+api/apis.json
 .env
 .env.*
 !.env.example
@@ -30,8 +32,13 @@ ssh-bridge/
 # Keys and credentials, in case one is ever dropped here by mistake.
 *.pem
 *.key
+*.p12
+*.pfx
 id_*_ed25519*
 hosts.conf
+*.map
+service-*.log
+*-stdout.log
 
 # Editor noise.
 .DS_Store

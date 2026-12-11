@@ -9,24 +9,28 @@
 // memory. The tester process is separate in tester/server.mjs.
 
 import { createServer } from "node:http";
-import { appendFileSync, createReadStream, existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { authState, getGithubRepos, githubInfo } from "./api/github.mjs";
+import { getGithubRepos, githubInfo } from "./api/github.mjs";
 import { getServiceDetail, getServices } from "./shared/watch.mjs";
 import {
   MAX_URL_LENGTH,
   clientKey,
+  createLogger,
   corsHeaders,
   createConcurrencyGate,
   createLimiter,
   hasRequestBody,
   hostAllowed,
   hostName,
+  isJsonRequest,
   isLoopback,
   originAllowed,
   readJsonCapped,
+  readTextBody,
+  redact,
   securityHeaders,
 } from "./security.mjs";
 
@@ -65,29 +69,8 @@ try {
 /* ---------- per service log ---------- */
 
 const LOG_FILE = process.env.MARKO_LOG || join(ROOT, `service-${ROLE}.log`);
-const LOG_OLD = `${LOG_FILE}.1`;
 const LOG_MAX_BYTES = 256 * 1024;
-
-function rotateLog() {
-  try {
-    if (existsSync(LOG_FILE) && statSync(LOG_FILE).size > LOG_MAX_BYTES) {
-      if (existsSync(LOG_OLD)) unlinkSync(LOG_OLD);
-      renameSync(LOG_FILE, LOG_OLD);
-    }
-  } catch {
-    // A log we cannot rotate is not worth stopping for.
-  }
-}
-
-function log(message) {
-  try {
-    appendFileSync(LOG_FILE, `${new Date().toISOString()} ${ROLE} ${message}\n`);
-  } catch {
-    // Nothing to do if the log cannot be written.
-  }
-}
-
-rotateLog();
+const log = createLogger(LOG_FILE, ROLE, LOG_MAX_BYTES);
 
 /* ---------- fixed routes ---------- */
 
@@ -187,24 +170,24 @@ function sendPageError(res, status, message, extra = {}) {
 
 function sendNotFound(res, asJson) {
   if (asJson) {
-    sendJson(res, 404, { ok: false, error: { code: "not_found", message: "No route here." } });
+    sendJson(res, 404, { ok: false, error: { code: "not_found", message: "no route here." } });
     return;
   }
-  sendPageError(res, 404, "Not found.");
+  sendPageError(res, 404, "not found.");
 }
 
 function sendTooMany(res, retryAfter, asJson) {
   const seconds = String(Math.max(1, Math.min(3600, retryAfter || 1)));
   if (asJson) {
-    sendJson(
-      res,
-      429,
-      { ok: false, error: { code: "rate_limited", message: `Too many requests. Try again in ${seconds} seconds.` }, retryAfter: Number(seconds) },
-      { "Retry-After": seconds },
-    );
+          sendJson(
+        res,
+        429,
+        { ok: false, error: { code: "rate_limited", message: `too many requests, try again in ${seconds} seconds.` }, retryAfter: Number(seconds) },
+        { "Retry-After": seconds },
+      );
     return;
   }
-  sendPageError(res, 429, `Too many requests. Try again in ${seconds} seconds.`, { "Retry-After": seconds });
+  sendPageError(res, 429, `too many requests, try again in ${seconds} seconds.`, { "Retry-After": seconds });
 }
 
 function sendRedirect(res, location, method) {
@@ -221,58 +204,40 @@ function expectedHost(req) {
 // refusal was already sent.
 function guard(req, res, { asJson, method, route, allowPost = false, allowBody = false }) {
   if (!hostAllowed(req) || !expectedHost(req)) {
-    if (asJson) sendJson(res, 421, { ok: false, error: { code: "bad_host", message: "This host is not served here." } });
-    else sendPageError(res, 421, "This host is not served here.");
+    if (asJson) sendJson(res, 421, { ok: false, error: { code: "bad_host", message: "this host is not served here." } });
+    else sendPageError(res, 421, "this host is not served here.");
     return false;
   }
 
   if (!originAllowed(req)) {
-    if (asJson) sendJson(res, 403, { ok: false, error: { code: "bad_origin", message: "This origin is not allowed." } });
-    else sendPageError(res, 403, "This origin is not allowed.");
+    if (asJson) sendJson(res, 403, { ok: false, error: { code: "bad_origin", message: "this origin is not allowed." } });
+    else sendPageError(res, 403, "this origin is not allowed.");
     return false;
   }
 
   if (String(req.url || "").length > MAX_URL_LENGTH) {
-    if (asJson) sendJson(res, 414, { ok: false, error: { code: "uri_too_long", message: "The address is too long." } });
-    else sendPageError(res, 414, "The address is too long.");
+    if (asJson) sendJson(res, 414, { ok: false, error: { code: "uri_too_long", message: "the address is too long." } });
+    else sendPageError(res, 414, "the address is too long.");
     return false;
   }
 
   if (hasRequestBody(req) && !allowBody) {
     const headers = { Connection: "close" };
-    if (asJson) sendJson(res, 413, { ok: false, error: { code: "body_not_allowed", message: "Request bodies are not accepted." } }, headers);
-    else sendPageError(res, 413, "Request bodies are not accepted.", headers);
+    if (asJson) sendJson(res, 413, { ok: false, error: { code: "body_not_allowed", message: "request bodies are not accepted." } }, headers);
+    else sendPageError(res, 413, "request bodies are not accepted.", headers);
     return false;
   }
 
   const methodAllowed = method === "GET" || method === "HEAD" || (allowPost && method === "POST");
   if (!methodAllowed) {
     const headers = { Allow: allowPost ? "GET, HEAD, POST" : "GET, HEAD" };
-    const message = allowPost ? "Only GET, HEAD and POST are allowed." : "Only GET and HEAD are allowed.";
+    const message = allowPost ? "only get, head and post are allowed." : "only get and head are allowed.";
     if (asJson) sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message } }, headers);
     else sendPageError(res, 405, message, headers);
     return false;
   }
 
   return true;
-}
-
-function readBody(req, maxBytes) {
-  return new Promise((resolveBody, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > maxBytes) {
-        reject(new Error("too_large"));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
 }
 
 async function sendFile(res, entry, method, extra = {}) {
@@ -471,14 +436,14 @@ function makeSiteHandler() {
     if (!guard(req, res, { asJson: false, method, route: path })) return;
 
     if (path === "/health") {
-      sendJson(res, 200, { ok: true, service: "marko.win", status: "up", version: VERSION, uptime: Math.round(process.uptime()) });
+      sendJson(res, 200, { ok: true });
       return;
     }
 
     if (path === "/api/repos") {
       siteRepos()
         .then(({ status, body }) => sendJson(res, status, body, {}, method === "HEAD"))
-        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }));
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "the request failed." } }));
       return;
     }
 
@@ -520,32 +485,14 @@ function makeApiHandler() {
     }
 
     if (path === "/v1/health") {
-      const auth = authState();
-      const info = githubInfo();
-      sendJson(
-        res,
-        200,
-        {
-          ok: true,
-          service: "api.marko.win",
-          status: "up",
-          version: VERSION,
-          token: auth.token,
-          tokenState: auth.tokenState,
-          accounts: info.accounts,
-          rateLimitRemaining: info.rateLimitRemaining,
-          lastFailure: info.lastFailure,
-        },
-        cors,
-        method === "HEAD",
-      );
+      sendJson(res, 200, { ok: true }, cors, method === "HEAD");
       return;
     }
 
     if (path === "/v1/status") {
       getServices()
         .then((data) => sendJson(res, data.ok ? 200 : 503, data, cors, method === "HEAD"))
-        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "the request failed." } }, cors));
       return;
     }
 
@@ -560,7 +507,7 @@ function makeApiHandler() {
           }
           sendJson(res, 200, { ok: true, service: detail }, cors, method === "HEAD");
         })
-        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "the request failed." } }, cors));
       return;
     }
 
@@ -594,28 +541,33 @@ function makeApiHandler() {
 
     if (isAlertsTest) {
       if (method !== "POST") {
-        sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "Only POST is allowed here." } }, { ...cors, Allow: "POST" });
+        sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "only post is allowed here." } }, { ...cors, Allow: "POST" });
         return;
       }
-      readBody(req, MAX_API_BODY)
+      if (!isJsonRequest(req)) {
+        req.resume();
+        sendJson(res, 415, { ok: false, error: { code: "unsupported_media_type", message: "send json." } }, cors);
+        return;
+      }
+      readTextBody(req, MAX_API_BODY)
         .then((raw) => {
           let payload = {};
           if (raw.trim()) {
             try {
               payload = JSON.parse(raw);
             } catch {
-              sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "The request was not understood." } }, cors);
+              sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "the request was not understood." } }, cors);
               return null;
             }
           }
           const channel = payload && typeof payload.channel === "string" ? payload.channel : "";
           if (channel && !["push", "discord", "webhook"].includes(channel)) {
-            sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "That channel does not exist." } }, cors);
+            sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "that channel does not exist." } }, cors);
             return null;
           }
           const token = readInternalToken();
           if (!token) {
-            sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not ready." } }, cors);
+            sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "the alerts service is not ready." } }, cors);
             return null;
           }
           return alertsFetch("/internal/test", {
@@ -626,14 +578,14 @@ function makeApiHandler() {
             .then(({ status, body }) => sendJson(res, status, body, cors))
             .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
         })
-        .catch(() => sendJson(res, 413, { ok: false, error: { code: "body_too_large", message: "The request is too large." } }, cors));
+        .catch(() => sendJson(res, 413, { ok: false, error: { code: "body_too_large", message: "the request is too large." } }, { ...cors, Connection: "close" }));
       return;
     }
 
     if (path === "/v1/github/repos") {
       getGithubRepos()
         .then((data) => sendJson(res, data.ok ? 200 : 502, data, cors, method === "HEAD"))
-        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "the request failed." } }, cors));
       return;
     }
 
@@ -675,7 +627,7 @@ function makeStatusHandler() {
     if (path === "/v1/status") {
       getServices()
         .then((data) => sendJson(res, data.ok ? 200 : 503, data, cors, method === "HEAD"))
-        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "the request failed." } }, cors));
       return;
     }
 
@@ -690,12 +642,12 @@ function makeStatusHandler() {
           }
           sendJson(res, 200, { ok: true, service: detail }, cors, method === "HEAD");
         })
-        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "the request failed." } }, cors));
       return;
     }
 
     if (path === "/health") {
-      sendJson(res, 200, { ok: true, service: "status.marko.win", status: "up", version: VERSION, uptime: Math.round(process.uptime()) });
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -750,7 +702,7 @@ const server = createServer((req, res) => {
     handler(req, res);
   } catch {
     log("request failed");
-    if (!res.headersSent) sendPlain(res, 500, "Server error");
+    if (!res.headersSent) sendPlain(res, 500, "the request failed.");
     else res.destroy();
   }
 });
