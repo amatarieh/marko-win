@@ -95,6 +95,7 @@ const shared = [
   { route: "/favicon.svg", file: "shared/favicon.svg", type: "image/svg+xml" },
   { route: "/favicon-32.png", file: "shared/favicon-32.png", type: "image/png" },
   { route: "/assets/figtree-latin.woff2", file: "shared/assets/figtree-latin.woff2", type: "font/woff2" },
+  { route: "/overlay.js", file: "shared/overlay.js", type: "text/javascript; charset=utf-8" },
 ];
 
 const SITE_FILES = new Map(

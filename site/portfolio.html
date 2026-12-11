@@ -5,38 +5,45 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
 <title>marko.win</title>
-<meta name="description" content="Public GitHub repositories of MarkoVityk and amatarieh, most recently updated first.">
+<meta name="description" content="public github repositories by account, most recently updated first.">
 <meta name="theme-color" content="#F5F5F5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0F0F0F" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.svg?v=20261211-8" type="image/svg+xml">
 <link rel="icon" href="/favicon-32.png?v=20261211-8" type="image/png" sizes="32x32">
 <link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/site.css?v=20261211-10">
-<script src="/portfolio.js?v=20261211-8" defer></script>
+<link rel="stylesheet" href="/site.css?v=20261211-22">
+<script src="/overlay.js?v=20261211-1" defer></script>
+<script src="/portfolio.js?v=20261211-9" defer></script>
 </head>
 <body>
 <div class="wrap">
 
   <header class="topbar">
-    <a class="brand" href="/">marko.win</a>
-    <span class="topbar-label">Public repositories</span>
+    <span class="brand-group">
+      <img class="brand-mark" src="/favicon.svg" alt="marko.win mark" width="16" height="16" data-tip="marko.win mark">
+      <a class="brand" href="/">marko.win</a>
+    </span>
+    <span class="topbar-meta">
+      <span class="topbar-count" data-count data-tip="the total number of public repositories">reading…</span>
+      <span class="topbar-note" data-cache>reading the repository cache…</span>
+    </span>
   </header>
 
   <main>
     <div id="repos" aria-live="polite" aria-busy="true">
-      <p class="load-note">Reading public repositories&hellip;</p>
+      <p class="load-note">reading public repositories&hellip;</p>
       <div class="skeleton" aria-hidden="true">
         <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
         <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
         <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
       </div>
-      <noscript><p class="notice">This list is built by a small script. Turn JavaScript on to see the repositories.</p></noscript>
+      <noscript><p class="notice">this list is built by a small script. turn javascript on to see the repositories.</p></noscript>
     </div>
   </main>
 
   <footer class="foot">
     <span class="foot-brand">marko.win</span>
-    <span class="foot-meta" data-stamp>Reading the repository API&hellip;</span>
+    <span class="foot-meta" data-stamp>reading the repository api&hellip;</span>
   </footer>
 
 </div>

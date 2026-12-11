@@ -81,6 +81,7 @@ function pick(repo) {
     updatedAt: repo.pushed_at || repo.updated_at || "",
     archived: Boolean(repo.archived),
     url: String(repo.html_url || ""),
+    homepage: typeof repo.homepage === "string" ? repo.homepage : "",
   };
 }
 
