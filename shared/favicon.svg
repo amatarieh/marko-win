@@ -1,8 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="7" fill="#f0b42c"/>
-  <g fill="#211c0f">
-    <path d="M-6 6 6-6h8L-6 14z"/>
-    <path d="M6 34 34 6v8L14 34z"/>
-    <path d="M22 34 34 22v6l-6 6z"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="marko.win">
+  <style>
+    .plate { fill: #5b5b5b; }
+    .mark { stroke: #f6f6f6; }
+    @media (prefers-color-scheme: dark) {
+      .plate { fill: #d6d6d6; }
+      .mark { stroke: #101010; }
+    }
+  </style>
+  <rect class="plate" x="0" y="0" width="16" height="16" rx="3.5" ry="3.5"/>
+  <path class="mark" d="M3.6 12.1V8.2a2.2 2.2 0 0 1 4.4 0V12.1M8 8.2a2.2 2.2 0 0 1 4.4 0v3.9"
+        fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

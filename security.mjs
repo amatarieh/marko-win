@@ -1,13 +1,29 @@
-// Shared safety code for both ports: security headers, CORS, per client rate
-// limits and safe reading of a remote JSON answer.
+// Shared safety code for both ports. Request checks, security headers, CORS,
+// per client rate limits with a short ban, and a capped JSON reader.
 //
-// Limits are small and fixed. Nothing here reads user input except the client
-// address, and that is checked with a regex before it is used as a key.
+// Nothing here logs a client address. Addresses live only in memory, as the
+// keys of the rate limiter.
 
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const IPV6 = /^[0-9a-fA-F:.]{2,45}$/;
 
 const MAX_KEYS = 20000;
+const BAN_MS = 60 * 1000;
+const BAN_STRIKES = 3;
+const STRIKE_WINDOW_MS = 2 * 60 * 1000;
+
+export const MAX_URL_LENGTH = 1024;
+
+const ALLOWED_HOSTS = new Set(["marko.win", "api.marko.win", "localhost", "127.0.0.1"]);
+
+const ALLOWED_ORIGINS = new Set([
+  "https://marko.win",
+  "https://api.marko.win",
+  "http://localhost:8080",
+  "http://localhost:9022",
+  "http://127.0.0.1:8080",
+  "http://127.0.0.1:9022",
+]);
 
 function isValidIp(value) {
   if (typeof value !== "string") return false;
@@ -26,15 +42,21 @@ function headerValue(req, name) {
   return Array.isArray(value) ? value[0] : value;
 }
 
-// The tunnel connects from this machine, so a loopback peer is either the
-// tunnel or a local process. For the tunnel, take the client address from the
-// header the tunnel sets. Anything that does not look like an IP is ignored.
-export function clientKey(req) {
+export function peerAddress(req) {
   const socket = (req.socket && req.socket.remoteAddress) || "";
-  const peer = socket.replace(/^::ffff:/, "");
-  const loopback = peer === "127.0.0.1" || peer === "::1" || peer === "0.0.0.0" || peer === "";
+  return socket.replace(/^::ffff:/, "") || "local";
+}
 
-  if (loopback) {
+export function isLoopback(req) {
+  const peer = peerAddress(req);
+  return peer === "127.0.0.1" || peer === "::1" || peer === "local";
+}
+
+// The tunnel connects from this machine. For a loopback peer, trust the
+// address the tunnel reports, but only when it looks like an IP. Otherwise
+// fall back to the socket address.
+export function clientKey(req) {
+  if (isLoopback(req)) {
     const direct = headerValue(req, "cf-connecting-ip");
     if (isValidIp(direct)) return direct.trim();
 
@@ -44,13 +66,35 @@ export function clientKey(req) {
       if (isValidIp(first)) return first;
     }
   }
-
+  const peer = peerAddress(req);
   return isValidIp(peer) ? peer : "local";
 }
 
-// Two windows per bucket: a short burst window and a longer sustained window.
+export function hostAllowed(req) {
+  const host = String(headerValue(req, "host") || "").trim().toLowerCase();
+  if (!host) return false;
+  const name = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
+  return ALLOWED_HOSTS.has(name);
+}
+
+export function originAllowed(req) {
+  const origin = headerValue(req, "origin");
+  if (origin === undefined || origin === "") return true;
+  return ALLOWED_ORIGINS.has(String(origin).trim().toLowerCase());
+}
+
+export function hasRequestBody(req) {
+  const length = Number(headerValue(req, "content-length") || 0);
+  const chunked = headerValue(req, "transfer-encoding") !== undefined;
+  return chunked || (Number.isFinite(length) && length > 0);
+}
+
+// Two windows per bucket, plus a short ban for a client that keeps hitting
+// the limit. Every refusal comes with a wait in seconds.
 export function createLimiter({ burstLimit, burstWindowMs, sustainedLimit, sustainedWindowMs }) {
   const hits = new Map();
+  const strikes = new Map();
+  const bans = new Map();
   let seen = 0;
 
   function prune(now) {
@@ -58,12 +102,38 @@ export function createLimiter({ burstLimit, burstWindowMs, sustainedLimit, susta
       const newest = list.length ? list[list.length - 1] : 0;
       if (now - newest > sustainedWindowMs) hits.delete(key);
     }
+    for (const [key, until] of bans) {
+      if (until <= now) bans.delete(key);
+    }
+    for (const [key, entry] of strikes) {
+      if (now - entry.first > STRIKE_WINDOW_MS) strikes.delete(key);
+    }
+  }
+
+  function refuse(key, now, retryAfter) {
+    const entry = strikes.get(key);
+    if (!entry || now - entry.first > STRIKE_WINDOW_MS) {
+      strikes.set(key, { count: 1, first: now });
+    } else {
+      entry.count += 1;
+      if (entry.count >= BAN_STRIKES) {
+        bans.set(key, now + BAN_MS);
+        strikes.delete(key);
+        return { ok: false, retryAfter: Math.ceil(BAN_MS / 1000), banned: true };
+      }
+    }
+    return { ok: false, retryAfter: Math.max(1, retryAfter) };
   }
 
   return {
     check(key, now = Date.now()) {
       seen += 1;
       if (seen % 500 === 0 || hits.size > MAX_KEYS) prune(now);
+
+      const bannedUntil = bans.get(key);
+      if (bannedUntil && bannedUntil > now) {
+        return { ok: false, retryAfter: Math.ceil((bannedUntil - now) / 1000), banned: true };
+      }
 
       const list = hits.get(key) || [];
       const sustainedStart = now - sustainedWindowMs;
@@ -72,59 +142,75 @@ export function createLimiter({ burstLimit, burstWindowMs, sustainedLimit, susta
 
       if (recent.length >= sustainedLimit) {
         hits.set(key, recent);
-        const oldest = recent[0];
-        return { ok: false, retryAfter: Math.max(1, Math.ceil((oldest + sustainedWindowMs - now) / 1000)) };
+        return refuse(key, now, Math.ceil((recent[0] + sustainedWindowMs - now) / 1000));
       }
 
       const inBurst = recent.filter((stamp) => stamp > burstStart);
       if (inBurst.length >= burstLimit) {
         hits.set(key, recent);
-        const oldest = inBurst[0];
-        return { ok: false, retryAfter: Math.max(1, Math.ceil((oldest + burstWindowMs - now) / 1000)) };
+        return refuse(key, now, Math.ceil((inBurst[0] + burstWindowMs - now) / 1000));
       }
 
       recent.push(now);
       hits.set(key, recent);
-      return { ok: true, remaining: Math.min(sustainedLimit - recent.length, burstLimit - inBurst.length - 1) };
+      return { ok: true };
     },
   };
 }
 
-const CORS_ORIGIN = "https://marko.win";
+// In-flight requests per client, so one address cannot open a hundred slow
+// calls at once.
+export function createConcurrencyGate(limit) {
+  const active = new Map();
+  return {
+    enter(key) {
+      const count = active.get(key) || 0;
+      if (count >= limit) return false;
+      active.set(key, count + 1);
+      return true;
+    },
+    leave(key) {
+      const count = active.get(key) || 0;
+      if (count <= 1) active.delete(key);
+      else active.set(key, count - 1);
+    },
+  };
+}
 
-export function securityHeaders({ json = false } = {}) {
-  const headers = {
-    "Content-Security-Policy": [
-      "default-src 'none'",
-      "script-src 'self'",
-      "style-src 'self'",
-      "img-src 'self'",
-      "font-src 'self'",
-      "connect-src 'self'",
-      "base-uri 'none'",
-      "form-action 'none'",
-      "frame-ancestors 'none'",
-    ].join("; "),
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self'",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+export function securityHeaders() {
+  return {
+    "Content-Security-Policy": CSP,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cross-Origin-Opener-Policy": "same-origin",
+    "X-Frame-Options": "DENY",
     "Permissions-Policy":
       "accelerometer=(), autoplay=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), " +
       "magnetometer=(), microphone=(), midi=(), payment=(), usb=(), xr-spatial-tracking=()",
   };
-  if (json) headers["Vary"] = "Origin";
-  return headers;
 }
 
-// Data routes may be read by the site only. No wildcard origin.
+// Data routes may be read by the site only. Never a wildcard origin.
 export function corsHeaders() {
   return {
-    "Access-Control-Allow-Origin": CORS_ORIGIN,
+    "Access-Control-Allow-Origin": "https://marko.win",
     "Access-Control-Allow-Methods": "GET, HEAD",
     "Access-Control-Allow-Headers": "Accept",
-    "Vary": "Origin",
+    Vary: "Origin",
   };
 }
 

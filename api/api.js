@@ -33,21 +33,16 @@
 
   function serviceRow(service) {
     var item = el("li", "row");
-    var head = el("div", "row-head");
+    var main = el("div", "row-main");
 
-    var id = el("div", "row-id");
-    id.appendChild(el("span", "row-name", service.name));
+    main.appendChild(el("span", "row-name", service.name));
 
+    var facts = el("div", "facts facts-service");
     var state = service.state === "up" || service.state === "down" ? service.state : "unknown";
     var badge = el("span", "state state-" + state);
     badge.appendChild(el("span", "state-mark"));
     badge.appendChild(document.createTextNode(LABELS[state]));
-    id.appendChild(badge);
-    head.appendChild(id);
-
-    var facts = el("div", "facts");
-    var when = clock(service.checkedAt);
-    facts.appendChild(el("span", "fact", when ? "Last checked " + when : "Not checked yet"));
+    facts.appendChild(badge);
 
     if (service.link) {
       var link = el("a", "row-link", "Open");
@@ -55,13 +50,19 @@
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       facts.appendChild(link);
+    } else {
+      facts.appendChild(el("span"));
     }
 
-    head.appendChild(facts);
-    item.appendChild(head);
+    main.appendChild(facts);
+    item.appendChild(main);
 
-    var detail = service.detail || service.note || "";
-    if (detail) item.appendChild(el("p", "row-desc", detail));
+    var when = clock(service.checkedAt);
+    var bits = [];
+    if (service.detail) bits.push(service.detail + ".");
+    if (service.note) bits.push(service.note);
+    if (when) bits.push("Last checked " + when + ".");
+    if (bits.length) item.appendChild(el("p", "row-desc", bits.join(" ")));
 
     return item;
   }
@@ -107,11 +108,6 @@
     clear(root);
     root.setAttribute("aria-busy", "false");
 
-    var head = el("div", "group-head");
-    head.appendChild(el("h1", "group-title", "Services"));
-    head.appendChild(el("span", "group-meta", plural(services.length, "service", "services")));
-    root.appendChild(head);
-
     var list = el("ul", "rows");
     services.forEach(function (service) {
       list.appendChild(serviceRow(service));
@@ -120,9 +116,9 @@
 
     if (stamp) {
       var when = clock(data.checkedAt);
-      stamp.textContent = when
-        ? "Checked at " + when + ". Each check is kept for one minute."
-        : "Checked just now.";
+      stamp.textContent =
+        plural(services.length, "service", "services") +
+        (when ? ". Checked " + when + "." : ".");
     }
   }
 
@@ -145,10 +141,7 @@
       })
       .catch(function () {
         renderError(
-          {
-            message: "The page could not reach its own server.",
-            hint: "Check the connection to this machine, then try again.",
-          },
+          { message: "The page could not reach its own server.", hint: "Check the connection to this machine, then try again." },
           load,
         );
       });

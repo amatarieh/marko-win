@@ -1,25 +1,32 @@
 // The only place in this project that talks to GitHub.
 //
 // - Public API, no token. Anonymous limit: 60 requests per hour per address.
-// - Two list requests per refresh, kept for 5 minutes: about 24 requests/hour.
+// - The list is kept for 60 seconds. A request older than that asks GitHub
+//   again, on the request, not on a timer.
+// - Every call is conditional: ETag and If-None-Match. A 304 answer costs
+//   nothing against the 60 per hour budget.
+// - In-flight guard: a burst of visitors makes one upstream call, not many.
+// - On failure the last good copy stays, marked cached and stale.
 // - Account names come from a fixed list. No request input reaches a URL.
 // - Every outbound call has a timeout, a content type check and a size limit.
-// - The canonical account name (real letter case) is the `login` field GitHub
-//   returns, taken from the repository owner, or from /users/{login} when the
-//   account has no public repository.
 
 import { readJsonCapped, ReadError } from "../security.mjs";
 
 export const ACCOUNTS = ["MarkoVityk", "amatarieh"];
 
-const CACHE_MS = 5 * 60 * 1000;
+const CACHE_MS = 60 * 1000;
 const TIMEOUT_MS = 5000;
 const MAX_BYTES = 2 * 1024 * 1024;
-const USER_AGENT = "api.marko.win/2.0 (+https://api.marko.win)";
+const USER_AGENT = "api.marko.win/2.1 (+https://api.marko.win)";
 const API = "https://api.github.com";
 
-let cache = null; // { at, payload }
+// login -> { etag, canonical, repos, at }
+const accounts = new Map();
+
+let payload = null;
+let builtAt = 0;
 let inflight = null;
+let lastError = null;
 
 class GithubError extends Error {
   constructor(code, message) {
@@ -50,21 +57,30 @@ function selectRepos(repos) {
   return chosen;
 }
 
-async function getJson(path) {
+// Returns { notModified, etag, list } or throws GithubError.
+async function getJson(path, etag) {
+  const headers = {
+    "User-Agent": USER_AGENT,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (etag) headers["If-None-Match"] = etag;
+
   let response;
   try {
     response = await fetch(`${API}${path}`, {
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
+      headers,
       redirect: "error",
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (error) {
     const timedOut = error && (error.name === "TimeoutError" || error.name === "AbortError");
     throw new GithubError("network", timedOut ? "GitHub did not answer in time." : "GitHub could not be reached.");
+  }
+
+  if (response.status === 304) {
+    if (response.body) response.body.cancel().catch(() => {});
+    return { notModified: true, etag, list: null };
   }
 
   const remaining = response.headers.get("x-ratelimit-remaining");
@@ -78,90 +94,126 @@ async function getJson(path) {
   if (response.status === 404) throw new GithubError("not_found", "The account was not found on GitHub.");
   if (!response.ok) throw new GithubError("upstream", `GitHub returned error ${response.status}.`);
 
+  let list;
   try {
-    return await readJsonCapped(response, MAX_BYTES);
+    list = await readJsonCapped(response, MAX_BYTES);
   } catch (error) {
     throw new GithubError(
       "bad_response",
       error instanceof ReadError ? "GitHub sent an answer this service will not read." : "GitHub sent a broken answer.",
     );
   }
-}
 
-async function loadAccount(login) {
-  const list = await getJson(
-    `/users/${encodeURIComponent(login)}/repos?per_page=100&sort=updated&type=owner`,
-  );
   if (!Array.isArray(list)) throw new GithubError("bad_response", "GitHub sent an unexpected answer.");
 
+  return { notModified: false, etag: response.headers.get("etag") || null, list };
+}
+
+async function refreshAccount(login) {
+  const known = accounts.get(login);
+  const result = await getJson(
+    `/users/${encodeURIComponent(login)}/repos?per_page=100&sort=updated&type=owner`,
+    known && known.etag ? known.etag : null,
+  );
+
+  if (result.notModified && known) {
+    known.at = Date.now();
+    return { login: known.canonical, notModified: true };
+  }
+
+  const list = result.list;
   const repos = selectRepos(list.map(pick));
 
   // Real letter case, as GitHub writes it.
-  let canonical = login;
+  let canonical = known ? known.canonical : login;
   if (list.length > 0 && list[0].owner && typeof list[0].owner.login === "string") {
     canonical = list[0].owner.login;
-  } else {
+  } else if (!known) {
     const user = await getJson(`/users/${encodeURIComponent(login)}`);
-    if (user && typeof user.login === "string") canonical = user.login;
+    if (user.list && typeof user.list.login === "string") canonical = user.list.login;
   }
 
-  return {
-    login: canonical,
-    url: `https://github.com/${canonical}`,
-    count: repos.length,
-    repos: repos.map((repo) => ({ ...repo, owner: canonical })),
-  };
+  accounts.set(login, { etag: result.etag, canonical, repos, at: Date.now() });
+  return { login: canonical, notModified: false };
 }
 
-async function buildPayload() {
-  const accounts = [];
-  const repos = [];
+async function build() {
+  let notModified = 0;
+  const order = [];
 
   for (const login of ACCOUNTS) {
-    const account = await loadAccount(login);
-    accounts.push({ login: account.login, url: account.url, count: account.count });
-    for (const repo of account.repos) {
-      repos.push({ ...repo, owner: account.login, ownerUrl: account.url });
+    const result = await refreshAccount(login);
+    if (result.notModified) notModified += 1;
+    order.push(result.login);
+  }
+
+  const list = [];
+  const summary = [];
+
+  for (const login of order) {
+    const entry = [...accounts.values()].find((item) => item.canonical === login);
+    if (!entry) continue;
+    summary.push({
+      login,
+      url: `https://github.com/${login}`,
+      count: entry.repos.length,
+    });
+    for (const repo of entry.repos) {
+      list.push({ ...repo, owner: login, ownerUrl: `https://github.com/${login}` });
     }
   }
 
-  repos.sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0));
+  list.sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0));
 
-  return {
+  const fresh = {
     ok: true,
     version: 1,
-    accounts,
-    repos,
+    accounts: summary,
+    repos: list,
     meta: {
       source: "GitHub REST API, no token, forks hidden",
       fetchedAt: new Date().toISOString(),
-      cached: false,
+      cached: notModified > 0,
+      revalidated: notModified > 0,
       cacheSeconds: CACHE_MS / 1000,
     },
   };
+
+  payload = fresh;
+  builtAt = Date.now();
+  lastError = null;
+  return fresh;
 }
 
 export async function getGithubRepos() {
-  if (cache && Date.now() - cache.at < CACHE_MS) {
-    return { ...cache.payload, meta: { ...cache.payload.meta, cached: true } };
+  const fresh = payload && Date.now() - builtAt < CACHE_MS;
+  if (fresh) {
+    return {
+      ...payload,
+      meta: { ...payload.meta, cached: true, ageSeconds: Math.round((Date.now() - builtAt) / 1000) },
+    };
   }
 
   if (inflight) return inflight;
 
   inflight = (async () => {
     try {
-      const payload = await buildPayload();
-      cache = { at: Date.now(), payload };
-      return payload;
+      return await build();
     } catch (error) {
       const code = error instanceof GithubError ? error.code : "unknown";
-      const message =
-        error instanceof GithubError ? error.message : "The repository data could not be read.";
+      const message = error instanceof GithubError ? error.message : "The repository data could not be read.";
+      lastError = message;
 
-      if (cache) {
+      if (payload) {
         return {
-          ...cache.payload,
-          meta: { ...cache.payload.meta, cached: true, stale: true, lastError: message },
+          ...payload,
+          meta: {
+            ...payload.meta,
+            cached: true,
+            stale: true,
+            ageSeconds: Math.round((Date.now() - builtAt) / 1000),
+            lastError: message,
+          },
         };
       }
       return {
@@ -170,7 +222,12 @@ export async function getGithubRepos() {
         accounts: [],
         repos: [],
         error: { code, message },
-        meta: { source: "GitHub REST API, no token", fetchedAt: null, cached: false, cacheSeconds: CACHE_MS / 1000 },
+        meta: {
+          source: "GitHub REST API, no token",
+          fetchedAt: null,
+          cached: false,
+          cacheSeconds: CACHE_MS / 1000,
+        },
       };
     } finally {
       inflight = null;

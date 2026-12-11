@@ -2,15 +2,16 @@
 // The Windows service markoWin runs this file. Do not run start.cmd while the
 // service is running: the ports are taken.
 //
-//   8080  marko.win    site/portfolio.html  (+ GET /api/repos)
-//   9022  api.marko.win  api/api.html      (+ /v1/health, /v1/status, /v1/github/repos)
+//   8080  marko.win      site/portfolio.html  (+ GET /api/repos)
+//   9022  api.marko.win  api/api.html         (+ /v1/health, /v1/status, /v1/github/repos)
 //
-// Only this API port talks to GitHub (api/github.mjs). The site asks the API
-// port for the data over loopback, so there is one cache and one rate limit
-// budget for GitHub, not two.
+// Only the API port talks to GitHub (api/github.mjs). The site asks the API
+// over loopback, so there is one GitHub cache and one budget, not two.
 //
-// Every route is listed here by hand. There is no directory listing, no
-// generic file server, and no way to reach a dotfile, .git or a source file.
+// Every route is listed by hand. There is no file server, so no dotfile, no
+// .git, no README, no apis.json and no source file can be fetched.
+//
+// Request rules, in order: rate limit, Host, Origin, URL length, body, method.
 
 import { createServer } from "node:http";
 import { createReadStream, readFileSync } from "node:fs";
@@ -20,9 +21,16 @@ import { fileURLToPath } from "node:url";
 import { getGithubRepos } from "./api/github.mjs";
 import { getServices } from "./api/services.mjs";
 import {
+  MAX_URL_LENGTH,
   clientKey,
   corsHeaders,
+  createConcurrencyGate,
   createLimiter,
+  hasRequestBody,
+  hostAllowed,
+  isLoopback,
+  originAllowed,
+  peerAddress,
   readJsonCapped,
   securityHeaders,
 } from "./security.mjs";
@@ -32,23 +40,28 @@ const BIND = "127.0.0.1"; // the Cloudflare tunnel runs on this machine
 const SITE_PORT = 8080;
 const API_PORT = 9022;
 
-let VERSION = "2.0.0";
+const MAX_REQUESTS_PER_SOCKET = 100;
+const MAX_SOCKETS_PER_PEER = 60;
+const IN_FLIGHT_PER_CLIENT = 4;
+
+let VERSION = "2.1.0";
 try {
   VERSION = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version || VERSION;
 } catch {
   // Keep the default version.
 }
 
-const SITE_CACHE_MS = 60 * 1000;
+const SITE_CACHE_MS = 30 * 1000;
 const PROXY_TIMEOUT_MS = 4000;
 const MAX_PROXY_BYTES = 2 * 1024 * 1024;
 const API_URL = `http://127.0.0.1:${API_PORT}/v1/github/repos`;
 
-/* ---------- fixed route tables ---------- */
+/* ---------- fixed routes ---------- */
 
 const shared = [
   { route: "/site.css", file: "shared/site.css", type: "text/css; charset=utf-8" },
   { route: "/favicon.svg", file: "shared/favicon.svg", type: "image/svg+xml" },
+  { route: "/favicon-32.png", file: "shared/favicon-32.png", type: "image/png" },
   { route: "/assets/figtree-latin.woff2", file: "shared/assets/figtree-latin.woff2", type: "font/woff2" },
 ];
 
@@ -68,9 +81,8 @@ const API_FILES = new Map(
   ].map((entry) => [entry.route, entry]),
 );
 
-/* ---------- rate limits, per client address ---------- */
+/* ---------- limits ---------- */
 
-// Static page: generous. A page load asks for four or five files.
 const siteLimiter = createLimiter({
   burstLimit: 40,
   burstWindowMs: 10 * 1000,
@@ -78,8 +90,6 @@ const siteLimiter = createLimiter({
   sustainedWindowMs: 60 * 1000,
 });
 
-// Any API route. The tunnel, the site and the status page all come from this
-// machine, but they are counted apart from real visitors.
 const apiLimiter = createLimiter({
   burstLimit: 20,
   burstWindowMs: 10 * 1000,
@@ -87,7 +97,6 @@ const apiLimiter = createLimiter({
   sustainedWindowMs: 60 * 1000,
 });
 
-// The GitHub route is stricter: it can cost two GitHub requests.
 const githubLimiter = createLimiter({
   burstLimit: 6,
   burstWindowMs: 10 * 1000,
@@ -95,12 +104,14 @@ const githubLimiter = createLimiter({
   sustainedWindowMs: 60 * 1000,
 });
 
+const siteConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
+const apiConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
+
 /* ---------- helpers ---------- */
 
 function pathOf(url) {
   const raw = String(url || "/");
   const cut = raw.split("?")[0].split("#")[0];
-  if (cut.length > 200) return null;
   try {
     const decoded = decodeURIComponent(cut);
     return decoded.startsWith("/") ? decoded : null;
@@ -109,65 +120,102 @@ function pathOf(url) {
   }
 }
 
+function baseHeaders(extra = {}) {
+  return { ...securityHeaders(), "Cache-Control": "no-store, no-cache, must-revalidate", ...extra };
+}
+
 function sendJson(res, status, body, extra = {}, headOnly = false) {
-  const text = JSON.stringify(body);
-  res.writeHead(status, {
-    ...securityHeaders({ json: true }),
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store, no-cache, must-revalidate",
-    ...extra,
-  });
-  res.end(headOnly ? undefined : text);
+  res.writeHead(status, { ...baseHeaders({ "Content-Type": "application/json; charset=utf-8", ...extra }) });
+  res.end(headOnly ? undefined : JSON.stringify(body));
 }
 
-function sendText(res, status, text, extra = {}) {
+function sendPlain(res, status, message, extra = {}) {
   res.writeHead(status, {
-    ...securityHeaders(),
-    "Content-Type": "text/plain; charset=utf-8",
-    "Cache-Control": "no-store, no-cache, must-revalidate",
-    ...extra,
+    ...baseHeaders({ "Content-Type": "text/plain; charset=utf-8", ...extra }),
   });
-  res.end(text);
+  res.end(message);
 }
 
-function send404(res, asJson) {
+function sendPageError(res, status, message, extra = {}) {
+  res.writeHead(status, {
+    ...baseHeaders({ "Content-Type": "text/html; charset=utf-8", ...extra }),
+  });
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${status}</title></head><body><p>${message}</p></body></html>`);
+}
+
+function sendNotFound(res, asJson) {
   if (asJson) {
     sendJson(res, 404, { ok: false, error: { code: "not_found", message: "No route here." } });
     return;
   }
-  res.writeHead(404, {
-    ...securityHeaders(),
-    "Content-Type": "text/html; charset=utf-8",
-    "Cache-Control": "no-store, no-cache, must-revalidate",
-  });
-  res.end("<!doctype html><html lang=en><meta charset=utf-8><title>404</title><p>Not found.");
+  sendPageError(res, 404, "Not found.");
 }
 
-function send429(res, retryAfter, asJson) {
+function sendTooMany(res, retryAfter, asJson) {
   const seconds = String(Math.max(1, Math.min(3600, retryAfter || 1)));
   if (asJson) {
     sendJson(
       res,
       429,
-      {
-        ok: false,
-        error: {
-          code: "rate_limited",
-          message: `Too many requests. Try again in ${seconds} seconds.`,
-        },
-        retryAfter: Number(seconds),
-      },
+      { ok: false, error: { code: "rate_limited", message: `Too many requests. Try again in ${seconds} seconds.` }, retryAfter: Number(seconds) },
       { "Retry-After": seconds },
     );
     return;
   }
-  res.writeHead(429, {
-    ...securityHeaders(),
-    "Content-Type": "text/html; charset=utf-8",
-    "Retry-After": seconds,
-    "Cache-Control": "no-store",
-  });
-  res.end(`<!doctype html><html lang=en><meta charset=utf-8><title>429</title><p>Too many requests. Try again in ${seconds} seconds.`);
+  sendPageError(res, 429, `Too many requests. Try again in ${seconds} seconds.`, { "Retry-After": seconds });
+}
+
+// Every request walks through this before a route. Returns false when a
+// refusal was already sent.
+function guard(req, res, { asJson, method, route }) {
+  if (!hostAllowed(req)) {
+    if (asJson) {
+      sendJson(res, 421, { ok: false, error: { code: "bad_host", message: "This host is not served here." } });
+    } else {
+      sendPageError(res, 421, "This host is not served here.");
+    }
+    return false;
+  }
+
+  if (!originAllowed(req)) {
+    if (asJson) {
+      sendJson(res, 403, { ok: false, error: { code: "bad_origin", message: "This origin is not allowed." } });
+    } else {
+      sendPageError(res, 403, "This origin is not allowed.");
+    }
+    return false;
+  }
+
+  if (String(req.url || "").length > MAX_URL_LENGTH) {
+    if (asJson) {
+      sendJson(res, 414, { ok: false, error: { code: "uri_too_long", message: "The address is too long." } });
+    } else {
+      sendPageError(res, 414, "The address is too long.");
+    }
+    return false;
+  }
+
+  if (hasRequestBody(req)) {
+    const headers = { Connection: "close" };
+    if (asJson) {
+      sendJson(res, 413, { ok: false, error: { code: "body_not_allowed", message: "Request bodies are not accepted." } }, headers);
+    } else {
+      sendPageError(res, 413, "Request bodies are not accepted.", headers);
+    }
+    return false;
+  }
+
+  if (method !== "GET" && method !== "HEAD") {
+    const headers = { Allow: "GET, HEAD" };
+    if (asJson) {
+      sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "Only GET and HEAD are allowed." } }, headers);
+    } else {
+      sendPageError(res, 405, "Only GET and HEAD are allowed.", headers);
+    }
+    return false;
+  }
+
+  return true;
 }
 
 async function sendFile(res, entry, method, extra = {}) {
@@ -176,7 +224,7 @@ async function sendFile(res, entry, method, extra = {}) {
     const info = await stat(file);
     if (!info.isFile()) throw new Error("not a file");
   } catch {
-    send404(res, false);
+    sendNotFound(res, false);
     return;
   }
 
@@ -198,7 +246,7 @@ async function sendFile(res, entry, method, extra = {}) {
   stream.pipe(res);
 }
 
-/* ---------- site port: reads the API, never GitHub ---------- */
+/* ---------- site data: reads the API, never GitHub ---------- */
 
 let siteCache = null; // { at, payload }
 let siteInflight = null;
@@ -213,9 +261,13 @@ async function askApi() {
   return readJsonCapped(response, MAX_PROXY_BYTES);
 }
 
+function markCached(payload, stale) {
+  const meta = payload.meta || {};
+  return { ...payload, meta: { ...meta, cached: true, stale: Boolean(stale || meta.stale) } };
+}
+
 async function siteRepos() {
-  const now = Date.now();
-  if (siteCache && now - siteCache.at < SITE_CACHE_MS) {
+  if (siteCache && Date.now() - siteCache.at < SITE_CACHE_MS) {
     return { status: 200, body: markCached(siteCache.payload, false) };
   }
 
@@ -234,9 +286,7 @@ async function siteRepos() {
     const payload = await siteInflight;
     return { status: 200, body: markCached(payload, false) };
   } catch {
-    if (siteCache) {
-      return { status: 200, body: markCached(siteCache.payload, true) };
-    }
+    if (siteCache) return { status: 200, body: markCached(siteCache.payload, true) };
     return {
       status: 503,
       body: {
@@ -254,50 +304,42 @@ async function siteRepos() {
   }
 }
 
-function markCached(payload, stale) {
-  const meta = payload.meta || {};
-  return {
-    ...payload,
-    meta: {
-      ...meta,
-      cached: true,
-      stale: Boolean(stale || meta.stale),
-    },
-  };
-}
-
 /* ---------- handlers ---------- */
+
+function limiterFor(path) {
+  return path === "/v1/github/repos" ? githubLimiter : apiLimiter;
+}
 
 function makeSiteHandler() {
   return (req, res) => {
-    const method = req.method || "GET";
-    const path = pathOf(req.url);
-
-    const verdict = siteLimiter.check(clientKey(req));
+    const key = clientKey(req);
+    const verdict = siteLimiter.check(key);
     if (!verdict.ok) {
-      send429(res, verdict.retryAfter, false);
+      sendTooMany(res, verdict.retryAfter, false);
+      return;
+    }
+    if (!siteConcurrency.enter(key)) {
+      sendTooMany(res, 2, false);
       return;
     }
 
+    res.once("close", () => siteConcurrency.leave(key));
+
+    const method = req.method || "GET";
+    const path = pathOf(req.url);
+
+    if (!guard(req, res, { asJson: false, method, route: path })) return;
+
     if (path === "/api/repos") {
-      if (method !== "GET" && method !== "HEAD") {
-        sendJson(res, 405, { ok: false, error: { code: "method", message: "Only GET is allowed." } }, { Allow: "GET, HEAD" });
-        return;
-      }
       siteRepos()
         .then(({ status, body }) => sendJson(res, status, body, {}, method === "HEAD"))
         .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }));
       return;
     }
 
-    if (method !== "GET" && method !== "HEAD") {
-      sendText(res, 405, "Method not allowed", { Allow: "GET, HEAD" });
-      return;
-    }
-
     const entry = path ? SITE_FILES.get(path) : null;
     if (!entry) {
-      send404(res, false);
+      sendNotFound(res, false);
       return;
     }
     sendFile(res, entry, method);
@@ -311,71 +353,54 @@ function makeApiHandler() {
     const isData = Boolean(path && path.startsWith("/v1/"));
     const cors = isData ? corsHeaders() : {};
 
-    const limiter = path === "/v1/github/repos" ? githubLimiter : apiLimiter;
-    const verdict = limiter.check(clientKey(req));
+    const key = clientKey(req);
+    const verdict = limiterFor(path).check(key);
     if (!verdict.ok) {
-      send429(res, verdict.retryAfter, isData);
+      sendTooMany(res, verdict.retryAfter, isData);
+      return;
+    }
+    if (!apiConcurrency.enter(key)) {
+      sendTooMany(res, 2, isData);
       return;
     }
 
-    if (method === "OPTIONS" && isData) {
-      res.writeHead(204, { ...securityHeaders({ json: true }), ...cors, "Cache-Control": "no-store" });
-      res.end();
-      return;
-    }
+    res.once("close", () => apiConcurrency.leave(key));
+
+    if (!guard(req, res, { asJson: isData, method, route: path })) return;
 
     if (path === "/v1/health") {
-      if (method !== "GET" && method !== "HEAD") {
-        sendJson(res, 405, { ok: false, error: { code: "method", message: "Only GET is allowed." } }, { ...cors, Allow: "GET, HEAD" });
-        return;
-      }
-      sendJson(
-        res,
-        200,
-        { ok: true, service: "api.marko.win", status: "up", version: VERSION },
-        cors,
-        method === "HEAD",
-      );
+      sendJson(res, 200, { ok: true, service: "api.marko.win", status: "up", version: VERSION }, cors, method === "HEAD");
       return;
     }
 
     if (path === "/v1/status") {
-      if (method !== "GET" && method !== "HEAD") {
-        sendJson(res, 405, { ok: false, error: { code: "method", message: "Only GET is allowed." } }, { ...cors, Allow: "GET, HEAD" });
-        return;
-      }
       getServices()
         .then((data) => sendJson(res, 200, data, cors, method === "HEAD"))
-        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+        .catch(() => {
+          console.error("api /v1/status: read failed");
+          sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
+        });
       return;
     }
 
     if (path === "/v1/github/repos") {
-      if (method !== "GET" && method !== "HEAD") {
-        sendJson(res, 405, { ok: false, error: { code: "method", message: "Only GET is allowed." } }, { ...cors, Allow: "GET, HEAD" });
-        return;
-      }
       getGithubRepos()
         .then((data) => sendJson(res, data.ok ? 200 : 502, data, cors, method === "HEAD"))
-        .catch(() =>
-          sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors),
-        );
+        .catch(() => {
+          console.error("api /v1/github/repos: read failed");
+          sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
+        });
       return;
     }
 
     if (isData) {
-      send404(res, true);
-      return;
-    }
-
-    if (method !== "GET" && method !== "HEAD") {
-      sendText(res, 405, "Method not allowed", { Allow: "GET, HEAD" });
+      sendNotFound(res, true);
       return;
     }
 
     const entry = path ? API_FILES.get(path) : null;
     if (!entry) {
-      send404(res, false);
+      sendNotFound(res, false);
       return;
     }
     sendFile(res, entry, method);
@@ -383,6 +408,31 @@ function makeApiHandler() {
 }
 
 /* ---------- start ---------- */
+
+const sockets = new Map(); // peer address -> open sockets
+
+function trackSockets(server) {
+  server.on("connection", (socket) => {
+    const peer = socket.remoteAddress || "local";
+    const count = (sockets.get(peer) || 0) + 1;
+    if (count > MAX_SOCKETS_PER_PEER && !isLoopbackPeer(peer)) {
+      socket.destroy();
+      return;
+    }
+    sockets.set(peer, count);
+    socket.once("close", () => {
+      const left = (sockets.get(peer) || 1) - 1;
+      if (left <= 0) sockets.delete(peer);
+      else sockets.set(peer, left);
+    });
+
+    socket.requests = 0;
+  });
+}
+
+function isLoopbackPeer(peer) {
+  return peer === "127.0.0.1" || peer === "::1" || String(peer).endsWith("127.0.0.1");
+}
 
 const servers = [];
 
@@ -392,18 +442,42 @@ for (const [port, handler, label] of [
 ]) {
   const server = createServer((req, res) => {
     try {
+      const socket = req.socket;
+      socket.requests = (socket.requests || 0) + 1;
+      if (socket.requests > MAX_REQUESTS_PER_SOCKET) res.setHeader("Connection", "close");
+
       handler(req, res);
     } catch {
-      if (!res.headersSent) sendText(res, 500, "Server error");
+      console.error(`${label}: request failed`);
+      if (!res.headersSent) sendPlain(res, 500, "Server error");
       else res.destroy();
     }
   });
+
+  server.headersTimeout = 8000;
+  server.requestTimeout = 10000;
+  server.timeout = 15000;
+  server.keepAliveTimeout = 5000;
+  server.maxHeadersCount = 64;
+  server.maxConnections = 200;
+  server.on("clientError", (_error, socket) => {
+    try {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  trackSockets(server);
+
   server.on("error", (error) => {
     console.error(`Port ${port}: ${error.code === "EADDRINUSE" ? "already in use" : error.message}`);
   });
+
   server.listen(port, BIND, () => {
     console.log(`marko.win: http://${BIND}:${port}  ${label} (loopback only)`);
   });
+
   servers.push(server);
 }
 

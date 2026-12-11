@@ -51,10 +51,11 @@ if ($existing) {
 & $nssm set $serviceName AppStdout $log
 & $nssm set $serviceName AppStderr $log
 
-# Keep one log file. Rotation makes new files on every stop, which clutters
-# the site folder.
-& $nssm set $serviceName AppRotateFiles 0
-& $nssm set $serviceName AppRotateOnline 0
+# Rotate the log at 256 KiB and keep one old copy, so it never grows without a
+# limit and never fills the site folder.
+& $nssm set $serviceName AppRotateFiles 1
+& $nssm set $serviceName AppRotateOnline 1
+& $nssm set $serviceName AppRotateBytes 262144
 
 # Do not restart the app from inside nssm. Let the service manager own that.
 & $nssm set $serviceName AppExit Default Exit

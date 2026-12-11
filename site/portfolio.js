@@ -29,8 +29,7 @@
     var date = new Date(value);
     if (!value || isNaN(date.getTime())) return null;
     return new Intl.DateTimeFormat("en-GB", {
-      day: "numeric", month: "short", year: "numeric",
-      hour: "2-digit", minute: "2-digit",
+      day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
     }).format(date);
   }
 
@@ -38,13 +37,13 @@
     return count + " " + (count === 1 ? one : many);
   }
 
-  function fact() {
-    return el("span", "fact");
+  function span(className, text) {
+    return el("span", className, text);
   }
 
   function repoRow(repo) {
     var item = el("li", "row");
-    var head = el("div", "row-head");
+    var main = el("div", "row-main");
 
     var id = el("div", "row-id");
     var name = el("a", "row-name", repo.name || "Unnamed repository");
@@ -53,31 +52,31 @@
     name.rel = "noopener noreferrer";
     id.appendChild(name);
     // The account name exactly as GitHub writes it.
-    if (repo.owner) id.appendChild(el("span", "owner", repo.owner));
-    head.appendChild(id);
+    if (repo.owner) id.appendChild(span("owner", repo.owner));
+    if (repo.archived) id.appendChild(span("owner", "Archived"));
+    main.appendChild(id);
 
     var facts = el("div", "facts");
 
+    var lang = el("span", "fact fact-lang");
     if (repo.language) {
-      var lang = fact();
       lang.appendChild(el("span", "lang-dot"));
       lang.appendChild(document.createTextNode(repo.language));
-      facts.appendChild(lang);
+    } else {
+      lang.appendChild(document.createTextNode("No language"));
     }
+    facts.appendChild(lang);
 
-    facts.appendChild(fact()).textContent = plural(repo.stars, "star", "stars");
+    facts.appendChild(span("fact fact-stars", plural(repo.stars, "star", "stars")));
 
-    var when = fact();
-    when.appendChild(document.createTextNode("Updated "));
+    var when = span("fact fact-date");
     var time = el("time", null, formatDate(repo.updatedAt));
     if (repo.updatedAt) time.dateTime = repo.updatedAt;
     when.appendChild(time);
     facts.appendChild(when);
 
-    if (repo.archived) facts.appendChild(el("span", "owner", "Archived"));
-
-    head.appendChild(facts);
-    item.appendChild(head);
+    main.appendChild(facts);
+    item.appendChild(main);
 
     if (repo.description) item.appendChild(el("p", "row-desc", repo.description));
 
@@ -90,7 +89,7 @@
 
     var box = el("p", "notice notice-error");
     box.appendChild(el("strong", "notice-title", message || "The repository list could not be loaded."));
-    box.appendChild(el("span", "notice-hint", hint || "Try again in a moment."));
+    box.appendChild(span("notice-hint", hint || "Try again in a moment."));
 
     var retry = el("button", "retry", "Try again");
     retry.type = "button";
@@ -124,18 +123,13 @@
     if (meta.stale) {
       var cached = el("p", "notice");
       cached.appendChild(el("strong", "notice-title", "Showing the last good copy."));
-      cached.appendChild(el("span", "notice-hint",
-        "api.marko.win is not answering right now, so this list comes from the cache."));
+      cached.appendChild(span("notice-hint", "api.marko.win is not answering, so this list comes from the cache."));
       root.appendChild(cached);
     }
 
     if (!repos.length) {
-      var failure = data.error;
-      if (failure) {
-        renderError(failure.message, failure.hint, load);
-      } else {
-        renderEmpty();
-      }
+      if (data.error) renderError(data.error.message, data.error.hint, load);
+      else renderEmpty();
       return;
     }
 
@@ -148,10 +142,8 @@
     if (stamp) {
       var when = formatStamp(meta.fetchedAt);
       var parts = [plural(repos.length, "repository", "repositories") + "."];
-      if (when) {
-        parts.push((meta.cached ? "Cached copy from " : "Read from GitHub at ") + when + ".");
-      }
-      parts.push(meta.stale ? "The API is not answering." : "From api.marko.win.");
+      if (when) parts.push((meta.cached ? "Cache from " : "Read ") + when + ".");
+      if (meta.stale) parts.push("The API is not answering.");
       stamp.textContent = parts.join(" ");
     }
   }
@@ -169,11 +161,7 @@
         render(result.data || {});
       })
       .catch(function () {
-        renderError(
-          "The page could not reach its own server.",
-          "Check the connection to this machine, then try again.",
-          load,
-        );
+        renderError("The page could not reach its own server.", "Check the connection to this machine, then try again.", load);
       });
   }
 
