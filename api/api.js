@@ -56,19 +56,12 @@
     var line = el("p", "summary");
     line.appendChild(el("span", "summary-total", plural(Number(counts.total) || 0, "service", "services")));
 
-    ["up", "down", "degraded"].forEach(function (state) {
+    ["up", "degraded", "down", "unknown"].forEach(function (state) {
       var item = el("span", "sum sum-" + state);
       item.appendChild(el("span", "dot"));
       item.appendChild(document.createTextNode((Number(counts[state]) || 0) + " " + WORDS[state].toLowerCase()));
       line.appendChild(item);
     });
-
-    if (Number(counts.unknown) > 0) {
-      var unknown = el("span", "sum sum-unknown");
-      unknown.appendChild(el("span", "dot"));
-      unknown.appendChild(document.createTextNode(counts.unknown + " unknown"));
-      line.appendChild(unknown);
-    }
 
     return line;
   }

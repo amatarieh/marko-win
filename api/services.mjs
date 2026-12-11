@@ -22,6 +22,8 @@ import { fileURLToPath } from "node:url";
 const DATA_FILE = fileURLToPath(new URL("./apis.json", import.meta.url));
 const CACHE_MS = 30 * 1000;
 const TIMEOUT_MS = 3000;
+// An answer slower than this is degraded, even when it is correct.
+const SLOW_MS = 2000;
 const MAX_BYTES = 64 * 1024;
 const MAX_EXTRA = 20;
 const USER_AGENT = "api.marko.win/2.5 (+https://api.marko.win)";
@@ -34,7 +36,14 @@ const TUNNEL_URLS = [
   "https://api.marko.win/v1/health",
 ];
 
-// The routes of the HAC service. They are shown when its entry is opened.
+// The app and the API are two URLs with two lives, so each has its own row and
+// its own badge. The app row checks the page service's health route. The API
+// row checks its health route and the public school status below it.
+const HAC_APP_URL = "https://hac.marko.win/healthz";
+const HAC_API_HEALTH_URL = "https://api.marko.win/v1/health";
+const HAC_API_SCHOOL_URL = "https://api.marko.win/v1/hac/status";
+
+// The routes of the HAC API. They are shown when its row is opened.
 const HAC_ROUTES = [
   { method: "GET", path: "/v1/hac/status", access: "public", note: "School reachability, last fetch and cache age. No account data." },
   { method: "GET", path: "/v1/hac/session", access: "public", note: "Signed in or not, and when the session ends. No personal data." },
@@ -63,12 +72,20 @@ const FIXED = [
     note: "Repository data for marko.win, through the existing route.",
   },
   {
-    key: "hac",
-    name: "HAC Viewer",
-    check: "hac",
-    url: "http://127.0.0.1:9022/v1/hac/status",
+    key: "hacapp",
+    name: "HAC Viewer app",
+    check: "hacapp",
+    url: HAC_APP_URL,
     link: "https://hac.marko.win",
-    note: "Home Access Center viewer and its API. Open it for the routes.",
+    note: "The sign-in pages and dashboard for Home Access Center.",
+  },
+  {
+    key: "hacapi",
+    name: "HAC Viewer API",
+    check: "hacapi",
+    url: HAC_API_HEALTH_URL,
+    link: "https://api.marko.win/v1/health",
+    note: "The read only Home Access Center API. Open it for the routes.",
     routes: HAC_ROUTES,
   },
   {
@@ -260,49 +277,81 @@ async function checkGithub(service, options) {
   return { state: "up", detail: "GitHub answered", ms };
 }
 
-// HAC route: both halves must answer. The API holds the school session; the
-// app is the page the owner opens. A school that cannot be reached, or an app
-// that does not answer while the API does, lowers it to degraded.
-const HAC_APP_HEALTH = "http://127.0.0.1:8140/healthz";
+// The app row: its own health route, its own badge. A slow but correct answer
+// is degraded. An error or no answer in time is down. A name that does not
+// resolve or a refused connection stays unknown.
+async function checkHacApp(service, options = {}) {
+  const timeoutMs = options.timeoutMs || TIMEOUT_MS;
+  const slowMs = options.slowMs === undefined ? SLOW_MS : options.slowMs;
+  const started = Date.now();
+  const result = await call(service.url, { timeoutMs, http: options.http || fetch });
+  if (!result.response) return failed(result, timeoutMs, service.url);
 
-async function checkHac(service, options) {
-  const [result, appResult] = await Promise.all([
-    call(service.url, options),
-    call(HAC_APP_HEALTH, options),
-  ]);
-  if (!result.response) {
-    if (appResult.response) drop(appResult.response);
-    return failed(result, options.timeoutMs || TIMEOUT_MS, service.url);
-  }
-
-  const { response, ms } = result;
-  if (response.status === 503) {
-    drop(response);
-    if (appResult.response) drop(appResult.response);
-    return { state: "unknown", detail: "The school reader is not installed", ms };
-  }
+  const { response } = result;
+  const ms = Date.now() - started;
   if (!response.ok) {
     drop(response);
-    if (appResult.response) drop(appResult.response);
     return { state: "down", detail: `HTTP ${response.status}`, ms };
   }
 
   const data = await readJson(response);
-  if (!data || !data.data) return { state: "degraded", detail: "The answer was not readable", ms };
+  if (!data) return { state: "degraded", detail: "The answer was not readable", ms };
+  if (data.ok === false) return { state: "degraded", detail: "The app reported a problem", ms };
+  if (ms >= slowMs) return { state: "degraded", detail: `Slow answer: ${ms} ms`, ms };
+  return { state: "up", detail: `Answered in ${ms} ms`, ms };
+}
 
-  const appUp = Boolean(appResult.response && appResult.response.ok);
-  if (appResult.response) drop(appResult.response);
-  if (!appUp) return { state: "degraded", detail: "API answered, the app did not", ms };
+// The API row: its health route, then the public school status. A health
+// answer that says the sign-in browser is missing (503) or that the school
+// cannot be reached is degraded, because the API works but cannot do its job.
+async function checkHacApi(service, options = {}) {
+  const timeoutMs = options.timeoutMs || TIMEOUT_MS;
+  const slowMs = options.slowMs === undefined ? SLOW_MS : options.slowMs;
+  const http = options.http || fetch;
+  const started = Date.now();
+  const [health, school] = await Promise.all([
+    call(HAC_API_HEALTH_URL, { timeoutMs, http }),
+    call(HAC_API_SCHOOL_URL, { timeoutMs, http }),
+  ]);
+  const ms = Date.now() - started;
 
-  const info = data.data;
-  if (info.hasData === false) {
-    return { state: "up", detail: "API and app answered. No account signed in yet", ms };
+  if (!health.response) {
+    if (school.response) drop(school.response);
+    return failed(health, timeoutMs, HAC_API_HEALTH_URL);
   }
-  if (info.schoolReachable === false) {
+  if (!health.response.ok) {
+    drop(health.response);
+    if (school.response) drop(school.response);
+    return { state: "down", detail: `HTTP ${health.response.status}`, ms };
+  }
+
+  const healthData = await readJson(health.response);
+  if (!healthData) {
+    if (school.response) drop(school.response);
+    return { state: "degraded", detail: "The answer was not readable", ms };
+  }
+
+  if (!school.response) {
+    return { state: "degraded", detail: "The school status did not answer", ms };
+  }
+  if (school.response.status === 503) {
+    drop(school.response);
+    return { state: "degraded", detail: "The sign-in browser is missing", ms };
+  }
+  if (!school.response.ok) {
+    drop(school.response);
+    return { state: "degraded", detail: `School status answered HTTP ${school.response.status}`, ms };
+  }
+
+  const schoolData = await readJson(school.response);
+  if (!schoolData || !schoolData.data) {
+    return { state: "degraded", detail: "The school status was not readable", ms };
+  }
+  if (schoolData.data.schoolReachable === false) {
     return { state: "degraded", detail: "The school could not be reached", ms };
   }
-  const age = Number.isFinite(info.cacheAgeSeconds) ? `Cache ${Math.round(info.cacheAgeSeconds / 60)} min old` : "Cache is current";
-  return { state: "up", detail: `API and app answered. ${age}`, ms };
+  if (ms >= slowMs) return { state: "degraded", detail: `Slow answer: ${ms} ms`, ms };
+  return { state: "up", detail: `Answered in ${ms} ms`, ms };
 }
 
 async function checkSimple(service, options) {
@@ -317,7 +366,8 @@ async function checkSimple(service, options) {
 
 async function runCheck(service, options) {
   if (service.check === "github") return checkGithub(service, options);
-  if (service.check === "hac") return checkHac(service, options);
+  if (service.check === "hacapp") return checkHacApp(service, options);
+  if (service.check === "hacapi") return checkHacApi(service, options);
   if (service.check === "tunnel") return checkTunnel(options);
   return checkSimple(service, options);
 }
@@ -349,7 +399,7 @@ function extraEntry(entry) {
   };
 }
 
-async function buildSnapshot(options = {}) {
+export async function buildSnapshot(options = {}) {
   const checkedAt = new Date().toISOString();
   const extras = (await readExtra()).map(extraEntry);
 
@@ -387,6 +437,8 @@ async function buildSnapshot(options = {}) {
     checkedAt,
   };
 }
+
+export { checkHacApp, checkHacApi, HAC_APP_URL, HAC_API_HEALTH_URL, HAC_API_SCHOOL_URL };
 
 export async function getServices() {
   if (snapshot && Date.now() - Date.parse(snapshot.checkedAt) < CACHE_MS) {

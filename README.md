@@ -122,12 +122,15 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 ```json
 {
   "ok": true,
-  "count": 4,
-  "summary": { "total": 4, "up": 4, "down": 0, "degraded": 0, "unknown": 0 },
+  "count": 5,
+  "summary": { "total": 5, "up": 5, "down": 0, "degraded": 0, "unknown": 0 },
   "services": [
     { "key": "github", "name": "GitHub API", "state": "up", "detail": "GitHub answered",
       "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." },
-    { "key": "hac", "name": "HAC Viewer", "state": "up", "detail": "API and app answered. No account signed in yet",
+    { "key": "hacapp", "name": "HAC Viewer app", "state": "up", "detail": "Answered in 240 ms",
+      "link": "https://hac.marko.win" },
+    { "key": "hacapi", "name": "HAC Viewer API", "state": "up", "detail": "Answered in 310 ms",
+      "link": "https://api.marko.win/v1/health",
       "routes": [ { "method": "GET", "path": "/v1/hac/grades", "access": "session", "note": "..." } ] }
   ],
   "checkedAt": "...",
@@ -136,24 +139,31 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 }
 ```
 
-Four checks run, each on its own:
+Each URL has its own row and its own badge:
 
-| Service | Check |
+| Row | Check |
 | --- | --- |
 | GitHub API | `http://127.0.0.1:9022/v1/github/repos` |
-| HAC Viewer | `http://127.0.0.1:9022/v1/hac/status` and `http://127.0.0.1:8140/healthz` |
+| HAC Viewer app | `https://hac.marko.win` (health route) |
+| HAC Viewer API | `https://api.marko.win/v1/health`, then `/v1/hac/status` |
 | marko.win | `https://marko.win/` |
 | Cloudflare tunnel | `https://hac.marko.win/consent`, then `https://api.marko.win/v1/health`, both through the tunnel |
 
-- Each check is a live call with a 3 second timeout. A 2xx or 3xx answer is
-  `up`. An error answer or no answer in 3 seconds is `down`. A service that
-  answers but reports a problem is `degraded`.
+- Each check is a live call with a 3 second timeout. A normal answer under
+  2 seconds is `up`.
+- `degraded` means a slow answer over 2 seconds, or an answer that says a part
+  is missing or broken: for the API, the sign-in browser is missing or the
+  school cannot be reached.
+- `down` means an error answer, or no answer in 3 seconds.
+- Every row says what happened in one short line, for example "Answered in
+  240 ms" or "No answer in 3 s".
 - `unknown` means the call could not be made: a name that did not resolve, a
   refused connection or a broken secure connection. The detail gives the
   reason, for example "hac.marko.win: The name did not resolve". A check that
   cannot run must not look like a service that failed.
-- `test/services.test.mjs` uses a fake call to check the up case, the timeout
-  case and the unknown case, so a false `down` cannot pass.
+- `test/status-rows.test.mjs` uses fake calls to check every state on both HAC
+  rows: up, slow degraded, unhealthy degraded, error down, timeout down and
+  unknown, so a false `down` or a missing badge cannot pass.
 - The results are kept for 30 seconds, so the page never hammers anything.
 - Extra services can be added in `api/apis.json`. They get a plain GET check.
   The file is empty now because the four above are built in.
