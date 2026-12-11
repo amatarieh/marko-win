@@ -1,0 +1,20 @@
+#!/bin/sh
+# Blocks a push when a secret is in the files git tracks.
+#
+# Enable once per clone:   git config core.hooksPath .githooks
+# Run by hand:             node tools/secret-audit.mjs
+#
+# The audit reads tracked files only, prints file and line, and never prints
+# the value it found.
+
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-push: node was not found, so the secret audit could not run." >&2
+  echo "pre-push: install Node.js, or push with --no-verify if you know the tree is clean." >&2
+  exit 1
+fi
+
+node "$root/tools/secret-audit.mjs"

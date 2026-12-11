@@ -9,7 +9,7 @@ $serviceDir = Join-Path $root 'service'
 $nssm = Join-Path $serviceDir 'nssm.exe'
 $node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 $server = Join-Path $root 'server.mjs'
-$log = Join-Path $root 'service.log'
+$log = Join-Path $root 'service-stdout.log'
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -48,14 +48,18 @@ if ($existing) {
 & $nssm set $serviceName DisplayName 'marko.win site'
 & $nssm set $serviceName Description 'Serves the marko.win repositories page on port 8080 and the API status page on port 9022.'
 & $nssm set $serviceName Start SERVICE_AUTO_START
+# Two log files, on purpose:
+#   service.log         the app writes it and rotates it itself at 256 KiB
+#                       (server.mjs: rotateLog), keeping one old copy.
+#   service-stdout.log  nssm's crash text only. It stays tiny.
+#
+# nssm's own rotation is off. With AppRotateFiles 1 this machine sat in "Stop
+# Pending" on every restart and both ports stayed down; with rotation off the
+# same restart takes about 1.4 seconds. Measured, not guessed.
 & $nssm set $serviceName AppStdout $log
 & $nssm set $serviceName AppStderr $log
-
-# Rotate the log at 256 KiB and keep one old copy, so it never grows without a
-# limit and never fills the site folder.
-& $nssm set $serviceName AppRotateFiles 1
-& $nssm set $serviceName AppRotateOnline 1
-& $nssm set $serviceName AppRotateBytes 262144
+& $nssm set $serviceName AppRotateFiles 0
+& $nssm set $serviceName AppRotateOnline 0
 
 # Do not restart the app from inside nssm. Let the service manager own that.
 & $nssm set $serviceName AppExit Default Exit

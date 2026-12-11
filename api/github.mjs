@@ -1,6 +1,11 @@
 // The only place in this project that talks to GitHub.
 //
-// - Public API, no token. Anonymous limit: 60 requests per hour per address.
+// - A read only token is optional. It comes from the machine environment
+//   variable MARKO_GITHUB_TOKEN and is sent as a Bearer header. With a token
+//   the limit is 5000 requests per hour; without one it is 60.
+// - The token is never logged, never returned, never written to a file. If it
+//   is missing or GitHub refuses it, the code falls back to anonymous access.
+// - Anonymous limit: 60 requests per hour per address.
 // - The list is kept for 60 seconds. A request older than that asks GitHub
 //   again, on the request, not on a timer.
 // - Every call is conditional: ETag and If-None-Match. A 304 answer costs
@@ -17,8 +22,39 @@ export const ACCOUNTS = ["MarkoVityk", "amatarieh"];
 const CACHE_MS = 60 * 1000;
 const TIMEOUT_MS = 5000;
 const MAX_BYTES = 2 * 1024 * 1024;
-const USER_AGENT = "api.marko.win/2.1 (+https://api.marko.win)";
+const USER_AGENT = "api.marko.win/2.2 (+https://api.marko.win)";
 const API = "https://api.github.com";
+
+// Name of the machine level environment variable that holds the token.
+const TOKEN_ENV = "MARKO_GITHUB_TOKEN";
+const TOKEN_MIN_LENGTH = 20;
+
+// Set when GitHub answers 401 to a request that carried the token. From then
+// on this process uses anonymous access, so the pages keep working.
+let tokenRejected = false;
+
+// The value stays in this function. Nothing outside it may hold the token.
+function readToken() {
+  const raw = process.env[TOKEN_ENV];
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (value.length < TOKEN_MIN_LENGTH) return null;
+  if (/\s/.test(value)) return null;
+  return value;
+}
+
+// True only when a token is present and GitHub has not refused it.
+export function tokenInUse() {
+  return !tokenRejected && readToken() !== null;
+}
+
+// For /v1/health. Booleans and a short state word. Never the value.
+export function authState() {
+  const configured = readToken() !== null;
+  if (!configured) return { token: false, tokenState: "anonymous" };
+  if (tokenRejected) return { token: false, tokenState: "rejected" };
+  return { token: true, tokenState: "token" };
+}
 
 // login -> { etag, canonical, repos, at }
 const accounts = new Map();
@@ -58,13 +94,16 @@ function selectRepos(repos) {
 }
 
 // Returns { notModified, etag, list } or throws GithubError.
-async function getJson(path, etag) {
+async function getJson(path, etag, mayRetry = true) {
   const headers = {
     "User-Agent": USER_AGENT,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
   if (etag) headers["If-None-Match"] = etag;
+
+  const token = tokenRejected ? null : readToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
 
   let response;
   try {
@@ -82,6 +121,16 @@ async function getJson(path, etag) {
     if (response.body) response.body.cancel().catch(() => {});
     return { notModified: true, etag, list: null };
   }
+
+  // A refused token must not break the page. Drop it and ask again without it.
+  if (response.status === 401 && token && mayRetry) {
+    tokenRejected = true;
+    if (response.body) response.body.cancel().catch(() => {});
+    // The message says what happened. It never holds the value.
+    console.error("github: the token was refused, using anonymous access");
+    return getJson(path, etag, false);
+  }
+  if (response.status === 401) throw new GithubError("unauthorized", "GitHub refused the request.");
 
   const remaining = response.headers.get("x-ratelimit-remaining");
 
@@ -171,7 +220,10 @@ async function build() {
     accounts: summary,
     repos: list,
     meta: {
-      source: "GitHub REST API, no token, forks hidden",
+      source: tokenInUse()
+        ? "GitHub REST API, read only token, forks hidden"
+        : "GitHub REST API, no token, forks hidden",
+      auth: tokenInUse() ? "token" : "anonymous",
       fetchedAt: new Date().toISOString(),
       cached: notModified > 0,
       revalidated: notModified > 0,
@@ -223,7 +275,8 @@ export async function getGithubRepos() {
         repos: [],
         error: { code, message },
         meta: {
-          source: "GitHub REST API, no token",
+          source: "GitHub REST API",
+          auth: tokenInUse() ? "token" : "anonymous",
           fetchedAt: null,
           cached: false,
           cacheSeconds: CACHE_MS / 1000,

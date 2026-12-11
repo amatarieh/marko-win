@@ -14,11 +14,11 @@
 // Request rules, in order: rate limit, Host, Origin, URL length, body, method.
 
 import { createServer } from "node:http";
-import { createReadStream, readFileSync } from "node:fs";
+import { appendFileSync, createReadStream, existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getGithubRepos } from "./api/github.mjs";
+import { authState, getGithubRepos } from "./api/github.mjs";
 import { getServices } from "./api/services.mjs";
 import {
   MAX_URL_LENGTH,
@@ -50,6 +50,38 @@ try {
 } catch {
   // Keep the default version.
 }
+
+/* ---------- log ---------- */
+
+// The app keeps its own log and rotates it, because nssm's rotation makes a
+// stop hang: with AppRotateFiles 1 the service sat in "Stop Pending" and both
+// ports stayed down. nssm still gets crash text through AppStdout, in a second
+// file that only sees a fatal error.
+const LOG_FILE = join(ROOT, "service.log");
+const LOG_OLD = join(ROOT, "service-1.log");
+const LOG_MAX_BYTES = 256 * 1024;
+
+function rotateLog() {
+  try {
+    if (existsSync(LOG_FILE) && statSync(LOG_FILE).size > LOG_MAX_BYTES) {
+      if (existsSync(LOG_OLD)) unlinkSync(LOG_OLD);
+      renameSync(LOG_FILE, LOG_OLD);
+    }
+  } catch {
+    // A log we cannot rotate is not worth stopping for.
+  }
+}
+
+// One line, time stamped, no client address, no token. Ever.
+function log(message) {
+  try {
+    appendFileSync(LOG_FILE, `${new Date().toISOString()} ${message}\n`);
+  } catch {
+    // Nothing to do if the log cannot be written.
+  }
+}
+
+rotateLog();
 
 const SITE_CACHE_MS = 30 * 1000;
 const PROXY_TIMEOUT_MS = 4000;
@@ -369,7 +401,15 @@ function makeApiHandler() {
     if (!guard(req, res, { asJson: isData, method, route: path })) return;
 
     if (path === "/v1/health") {
-      sendJson(res, 200, { ok: true, service: "api.marko.win", status: "up", version: VERSION }, cors, method === "HEAD");
+      // token is a boolean. The value itself never leaves the process.
+      const auth = authState();
+      sendJson(
+        res,
+        200,
+        { ok: true, service: "api.marko.win", status: "up", version: VERSION, token: auth.token, tokenState: auth.tokenState },
+        cors,
+        method === "HEAD",
+      );
       return;
     }
 
@@ -377,7 +417,7 @@ function makeApiHandler() {
       getServices()
         .then((data) => sendJson(res, 200, data, cors, method === "HEAD"))
         .catch(() => {
-          console.error("api /v1/status: read failed");
+          log("api /v1/status: read failed");
           sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
         });
       return;
@@ -387,7 +427,7 @@ function makeApiHandler() {
       getGithubRepos()
         .then((data) => sendJson(res, data.ok ? 200 : 502, data, cors, method === "HEAD"))
         .catch(() => {
-          console.error("api /v1/github/repos: read failed");
+          log("api /v1/github/repos: read failed");
           sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
         });
       return;
@@ -448,7 +488,7 @@ for (const [port, handler, label] of [
 
       handler(req, res);
     } catch {
-      console.error(`${label}: request failed`);
+      log(`${label}: request failed`);
       if (!res.headersSent) sendPlain(res, 500, "Server error");
       else res.destroy();
     }
@@ -471,25 +511,18 @@ for (const [port, handler, label] of [
   trackSockets(server);
 
   server.on("error", (error) => {
+    log(`Port ${port}: ${error.code === "EADDRINUSE" ? "already in use" : error.message}`);
     console.error(`Port ${port}: ${error.code === "EADDRINUSE" ? "already in use" : error.message}`);
   });
 
   server.listen(port, BIND, () => {
+    log(`${label} listening on ${BIND}:${port}`);
     console.log(`marko.win: http://${BIND}:${port}  ${label} (loopback only)`);
   });
 
   servers.push(server);
 }
 
-// Stop at once when the service asks, so the service manager never waits for
-// an open browser connection to time out.
-function stop() {
-  for (const server of servers) {
-    server.close();
-    if (typeof server.closeAllConnections === "function") server.closeAllConnections();
-  }
-  process.exit(0);
-}
-
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
+// A stop does not need a handler: Node ends the process on SIGINT and SIGTERM,
+// and the two listeners die with it. A handler here once left the service in
+// "Stop Pending", so there is none.
