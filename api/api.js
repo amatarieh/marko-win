@@ -8,11 +8,32 @@
 
   var root = document.getElementById("services");
   var stamp = document.querySelector("[data-stamp]");
+  var countNode = document.querySelector("[data-count]");
   if (!root) return;
 
   var WORDS = { up: "up", down: "down", degraded: "degraded", unknown: "unknown" };
+  var STATE_TIPS = {
+    up: "the check result: up means the service answered and is healthy",
+    down: "the check result: down means the check failed or did not answer in time",
+    degraded: "the check result: degraded means the answer was slow or only part worked",
+    unknown: "the check result: unknown means the check could not be made",
+  };
+  var LABEL_TIPS = {
+    answer: "the answer time and http code from the last check",
+    "last checked": "the local time of the last check",
+    "base url": "the public base address of this api",
+    route: "a route this api serves",
+    account: "the accounts this api reads",
+    "rate limit left": "the github requests left in this hour",
+    "last failure": "the last github error, or a dash when there was none",
+    "public url": "the public address of this site",
+    port: "the local port behind the tunnel",
+    process: "the program and service that serve this site",
+    uptime: "how long the service process has been running",
+  };
+
   var openRow = null;
-  var altCount = 0;
+  var tipNode = null;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -43,8 +64,69 @@
     return WORDS[value] ? value : "unknown";
   }
 
+  function withTip(node, text) {
+    node.setAttribute("data-tip", lower(text));
+    return node;
+  }
+
+  function ensureTip() {
+    if (tipNode) return tipNode;
+    tipNode = el("div", "page-tip");
+    tipNode.id = "page-tip";
+    tipNode.setAttribute("role", "tooltip");
+    document.body.appendChild(tipNode);
+    return tipNode;
+  }
+
+  function hideTip() {
+    if (tipNode) tipNode.classList.remove("is-on");
+  }
+
+  function showTip(node) {
+    var text = lower(node.getAttribute("data-tip"));
+    if (!text) return;
+    var tip = ensureTip();
+    tip.textContent = text;
+    tip.classList.add("is-on");
+
+    var rect = node.getBoundingClientRect();
+    var halfWidth = tip.offsetWidth / 2;
+    var halfHeight = tip.offsetHeight / 2;
+    var x = rect.left + rect.width / 2;
+    var y = rect.top + rect.height / 2;
+    x = Math.min(Math.max(x, halfWidth + 8), window.innerWidth - halfWidth - 8);
+    y = Math.min(Math.max(y, halfHeight + 8), window.innerHeight - halfHeight - 8);
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
+  }
+
+  // One overlay for every image and every text element with data-tip. The
+  // element is focusable; hover or focus shows the same words to the eye and
+  // to a screen reader through aria-describedby.
+  function bindTips(scope) {
+    ensureTip();
+    var nodes = (scope || document).querySelectorAll("[data-tip]");
+    Array.prototype.forEach.call(nodes, function (node) {
+      if (node.dataset.tipBound) return;
+      node.dataset.tipBound = "1";
+      node.classList.add("tip-anchor");
+      if (!node.hasAttribute("tabindex") && !/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/i.test(node.tagName)) {
+        node.tabIndex = 0;
+      }
+      node.setAttribute("aria-describedby", "page-tip");
+      node.addEventListener("mouseenter", function () {
+        showTip(node);
+      });
+      node.addEventListener("mouseleave", hideTip);
+      node.addEventListener("focus", function () {
+        showTip(node);
+      });
+      node.addEventListener("blur", hideTip);
+    });
+  }
+
   function badge(state) {
-    return el("span", "badge badge-" + state, WORDS[state]);
+    return withTip(el("span", "badge badge-" + state, WORDS[state]), STATE_TIPS[state]);
   }
 
   function codeClass(code) {
@@ -60,23 +142,28 @@
     var node = el("span", "code-pill code-" + codeClass(service.code), has ? String(service.code) : "–");
     node.title = has ? "http " + service.code : "no http code";
     node.setAttribute("aria-label", has ? "http " + service.code : "no http code");
-    return node;
+    return withTip(node, "the http answer code from the last check");
   }
 
   function checkedPill(service) {
     var when = clock(service.checkedAt);
     var node = el("span", "checked-pill", when ? "checked " + when : "checked –");
     node.title = when ? "checked at " + when : "no checked time";
-    return node;
+    return withTip(node, "the time of the last check");
   }
 
   function summaryLine(data) {
     var counts = data.summary || {};
     var line = el("p", "summary");
-    line.appendChild(el("span", "summary-total", plural(Number(counts.total) || 0, "service", "services")));
 
     ["up", "degraded", "down", "unknown"].forEach(function (state) {
-      line.appendChild(el("span", "sum-pill sum-" + state, (Number(counts[state]) || 0) + " " + WORDS[state]));
+      var count = Number(counts[state]) || 0;
+      line.appendChild(
+        withTip(
+          el("span", "sum-pill sum-" + state, count + " " + WORDS[state]),
+          "services that are " + WORDS[state],
+        ),
+      );
     });
 
     return line;
@@ -86,7 +173,8 @@
     clear(panel);
     var list = el("dl", "detail-list");
     (detail.fields || []).forEach(function (field) {
-      list.appendChild(el("dt", null, lower(field.label)));
+      var label = lower(field.label);
+      list.appendChild(withTip(el("dt", null, label), LABEL_TIPS[label] || "a detail about this service"));
       list.appendChild(el("dd", null, lower(field.value)));
     });
     panel.appendChild(list);
@@ -110,6 +198,7 @@
           return;
         }
         renderFields(panel, data.service);
+        bindTips(panel);
       })
       .catch(function () {
         clear(panel);
@@ -123,6 +212,7 @@
     item.classList.remove("is-open");
     if (button) button.setAttribute("aria-expanded", "false");
     if (panel) panel.hidden = true;
+    hideTip();
   }
 
   function toggleRow(item, service) {
@@ -146,11 +236,14 @@
   function serviceRow(service) {
     var item = el("li", "row");
     var id = "detail-" + lower(service.key).replace(/[^a-z0-9-]/g, "-");
-    var button = el("button", "row-main");
-    button.type = "button";
+    var button = el("div", "row-main");
+    button.setAttribute("role", "button");
+    button.tabIndex = 0;
     button.setAttribute("aria-expanded", "false");
     button.setAttribute("aria-controls", id);
-    button.appendChild(el("span", "row-name", lower(service.name)));
+
+    var name = lower(service.name);
+    button.appendChild(withTip(el("span", "row-name", name), "open or close the details for " + name));
 
     var facts = el("span", "row-facts");
     facts.appendChild(badge(stateOf(service.state)));
@@ -165,6 +258,11 @@
     button.addEventListener("click", function () {
       toggleRow(item, service);
     });
+    button.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      toggleRow(item, service);
+    });
 
     item.appendChild(button);
     item.appendChild(panel);
@@ -174,6 +272,7 @@
   function renderEmpty() {
     clear(root);
     root.setAttribute("aria-busy", "false");
+    if (countNode) countNode.textContent = "0 services";
 
     var box = el("div", "empty");
     box.appendChild(el("p", "empty-title", "no services are in the list."));
@@ -209,9 +308,11 @@
     }
 
     clear(root);
+    hideTip();
     openRow = null;
     root.setAttribute("aria-busy", "false");
 
+    if (countNode) countNode.textContent = plural(services.length, "service", "services");
     root.appendChild(summaryLine(data));
 
     var list = el("ul", "rows");
@@ -222,30 +323,10 @@
 
     if (stamp) {
       var when = clock(data.checkedAt);
-      stamp.textContent =
-        plural(services.length, "service", "services") +
-        (when ? ". checked " + when + ". kept for 30 seconds." : ".");
+      stamp.textContent = when ? "checked " + when + "." : "checked –.";
     }
-  }
 
-  function setupAltViewer() {
-    var images = document.querySelectorAll("img[alt]");
-    Array.prototype.forEach.call(images, function (image) {
-      if (!image.alt || image.closest(".alt-wrap")) return;
-      altCount += 1;
-      var wrap = el("span", "alt-wrap");
-      image.parentNode.insertBefore(wrap, image);
-      wrap.appendChild(image);
-
-      var tag = el("span", "alt-tag", "alt");
-      tag.tabIndex = 0;
-      var pop = el("span", "alt-pop", lower(image.alt));
-      pop.id = "alt-pop-" + altCount;
-      pop.setAttribute("role", "tooltip");
-      tag.setAttribute("aria-describedby", pop.id);
-      wrap.appendChild(tag);
-      wrap.appendChild(pop);
-    });
+    bindTips(root);
   }
 
   function load() {
@@ -270,6 +351,6 @@
       });
   }
 
-  setupAltViewer();
+  bindTips(document);
   load();
 })();

@@ -11,18 +11,21 @@
 <link rel="icon" href="/favicon.svg?v=20261211-8" type="image/svg+xml">
 <link rel="icon" href="/favicon-32.png?v=20261211-8" type="image/png" sizes="32x32">
 <link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/site.css?v=20261211-15">
-<script src="/api.js?v=20261211-16" defer></script>
+<link rel="stylesheet" href="/site.css?v=20261211-17">
+<script src="/api.js?v=20261211-17" defer></script>
 </head>
 <body>
 <div class="wrap">
 
   <header class="topbar">
     <span class="brand-group">
-      <img class="brand-mark" src="/favicon.svg" alt="api.marko.win mark" width="16" height="16">
+      <img class="brand-mark" src="/favicon.svg" alt="api.marko.win mark" width="16" height="16" data-tip="api.marko.win mark">
       <a class="brand" href="/">api.marko.win</a>
     </span>
-    <span class="topbar-label">api status</span>
+    <span class="topbar-meta">
+      <span class="topbar-count" data-count data-tip="the number of services on this page">checking…</span>
+      <span class="topbar-note">each url is checked live with a 3 second timeout. the results are kept for 30 seconds.</span>
+    </span>
   </header>
 
   <main>
@@ -38,8 +41,7 @@
 
   <footer class="foot">
     <span class="foot-brand">api.marko.win</span>
-    <span class="foot-meta" data-stamp>Reading the service list&hellip;</span>
-    <span class="foot-note">each url is checked live with a 3 second timeout. the results are kept for 30 seconds.</span>
+    <span class="foot-meta" data-stamp>reading the service list&hellip;</span>
   </footer>
 
 </div>
