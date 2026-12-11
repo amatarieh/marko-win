@@ -21,7 +21,7 @@ browser -> marko.win:8080  /  and  /api/repos
 browser -> api.marko.win:9022  /v1/github/repos -----> api.github.com
                               |                        (cache 60 s, ETag)
                               v
-                          /v1/status ----> two live checks, 30 s cache
+                          /v1/status ----> one live check, 30 s cache
 ```
 
 Three rules keep it simple:
@@ -122,13 +122,11 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 ```json
 {
   "ok": true,
-  "count": 2,
-  "summary": { "total": 2, "up": 2, "down": 0, "degraded": 0, "unknown": 0 },
+  "count": 1,
+  "summary": { "total": 1, "up": 1, "down": 0, "degraded": 0, "unknown": 0 },
   "services": [
-    { "key": "github", "name": "GitHub API", "state": "up", "detail": "GitHub answered", "code": 200,
-      "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." },
-    { "key": "markowin", "name": "marko.win", "state": "up", "detail": "HTTP 200", "code": 200,
-      "link": "https://marko.win/", "note": "...", "checkedAt": "..." }
+    { "key": "github", "name": "github api", "state": "up", "detail": "GitHub answered", "code": 200,
+      "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." }
   ],
   "checkedAt": "...",
   "cacheSeconds": 30,
@@ -136,12 +134,11 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 }
 ```
 
-Each URL has its own row and its own badge:
+The page has one row:
 
 | Row | Check |
 | --- | --- |
-| GitHub API | `http://127.0.0.1:9022/v1/github/repos` |
-| marko.win | `https://marko.win/` |
+| github api | `http://127.0.0.1:9022/v1/github/repos` |
 
 Each row also shows the HTTP reply code as a pill: green for 2xx, amber for 3xx,
 red for 4xx and 5xx, and grey with a dash when the check got no code.
@@ -151,8 +148,7 @@ red for 4xx and 5xx, and grey with a dash when the check got no code.
 - `degraded` means a slow answer over 2 seconds, or an answer that says a part
   is missing or broken.
 - `down` means an error answer, or no answer in 3 seconds.
-- Every row says what happened in one short line, for example "Answered in
-  240 ms" or "No answer in 3 s".
+- The row shows the answer code and the checked time as pills.
 - `unknown` means the call could not be made: a name that did not resolve, a
   refused connection or a broken secure connection. The detail gives the
   reason, for example "example.com: The name did not resolve". A check that
@@ -161,7 +157,7 @@ red for 4xx and 5xx, and grey with a dash when the check got no code.
   down and unknown, so a false `down` or a missing badge cannot pass.
 - The results are kept for 30 seconds, so the page never hammers anything.
 - Extra services can be added in `api/apis.json`. They get a plain GET check.
-  The file is empty now because the two above are built in.
+  The file is empty now because the one above is built in.
 
 ## `api/apis.json`
 
@@ -366,7 +362,7 @@ Stop-Service markoWin -Force
 npm test
 ```
 
-The tests check the status rows with fake calls: the two rows, the summary
+The tests check the status row with fake calls: the one row, the summary
 counts, an error answer and a name that does not resolve. No test touches the
 network.
 

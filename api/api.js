@@ -26,10 +26,6 @@
     account: "the accounts this api reads",
     "rate limit left": "the github requests left in this hour",
     "last failure": "the last github error, or a dash when there was none",
-    "public url": "the public address of this site",
-    port: "the local port behind the tunnel",
-    process: "the program and service that serve this site",
-    uptime: "how long the service process has been running",
   };
 
   var openRow = null;
@@ -90,14 +86,31 @@
     tip.classList.add("is-on");
 
     var rect = node.getBoundingClientRect();
-    var halfWidth = tip.offsetWidth / 2;
-    var halfHeight = tip.offsetHeight / 2;
-    var x = rect.left + rect.width / 2;
-    var y = rect.top + rect.height / 2;
-    x = Math.min(Math.max(x, halfWidth + 8), window.innerWidth - halfWidth - 8);
-    y = Math.min(Math.max(y, halfHeight + 8), window.innerHeight - halfHeight - 8);
-    tip.style.left = x + "px";
-    tip.style.top = y + "px";
+    var gap = 8;
+    var margin = 8;
+    var width = tip.offsetWidth;
+    var height = tip.offsetHeight;
+    var left = rect.left + rect.width / 2 - width / 2;
+    left = Math.min(Math.max(left, margin), window.innerWidth - width - margin);
+
+    var top = rect.bottom + gap;
+    var above = false;
+    if (top + height > window.innerHeight - margin) {
+      var up = rect.top - height - gap;
+      if (up >= margin) {
+        top = up;
+        above = true;
+      } else {
+        top = Math.min(top, window.innerHeight - height - margin);
+      }
+    }
+
+    var arrowX = rect.left + rect.width / 2 - left;
+    arrowX = Math.min(Math.max(arrowX, 10), width - 10);
+    tip.style.setProperty("--arrow-x", arrowX + "px");
+    tip.classList.toggle("is-above", above);
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
   }
 
   // One overlay for every image and every text element with data-tip. The

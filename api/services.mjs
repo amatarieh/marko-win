@@ -1,8 +1,8 @@
 // Service checks for the status page (port 9022 only).
 //
-// The two services are fixed in this file because each one needs its own
-// check. Extra entries may still be added in apis.json; they are checked with a
-// plain GET and shown after the fixed two.
+// The one service is fixed in this file because it needs its own check. Extra
+// entries may still be added in apis.json; they are checked with a plain GET
+// and shown after the fixed one.
 //
 // Rules:
 // - Every check is a live call with a 3 second timeout. Nothing is guessed.
@@ -37,14 +37,6 @@ const FIXED = [
     url: "http://127.0.0.1:9022/v1/github/repos",
     link: "https://api.marko.win/v1/github/repos",
     note: "repository data for marko.win, through the existing route.",
-  },
-  {
-    key: "markowin",
-    name: "marko.win",
-    check: "http",
-    url: "https://marko.win/",
-    link: "https://marko.win/",
-    note: "the public site on this machine.",
   },
 ];
 
@@ -259,19 +251,8 @@ function clockOf(iso) {
   return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-function uptimeText(seconds) {
-  const total = Math.max(0, Math.floor(seconds));
-  const days = Math.floor(total / 86400);
-  const hours = Math.floor((total % 86400) / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  if (days > 0) return `${days} d ${hours} h`;
-  if (hours > 0) return `${hours} h ${minutes} m`;
-  if (minutes > 0) return `${minutes} m`;
-  return `${total} s`;
-}
-
 // The read only shape the page shows when a row is opened. Every value comes
-// from a real check or a real process value. A missing value is a dash.
+// from a real check. A missing value is a dash.
 export function serviceDetailFrom(snapshot, key, info = {}) {
   const service = snapshot && Array.isArray(snapshot.services)
     ? snapshot.services.find((row) => row.key === key)
@@ -283,9 +264,8 @@ export function serviceDetailFrom(snapshot, key, info = {}) {
   const ms = typeof service.ms === "number" ? service.ms : null;
   fields.push({ label: "answer", value: code === null ? (ms === null ? "–" : `no code in ${ms} ms`) : `${code} in ${ms === null ? "–" : ms + " ms"}` });
   fields.push({ label: "last checked", value: clockOf(service.checkedAt) });
-  // The two named services show a public url below. Other services show the
-  // link the check used, when there is one.
-  if (service.link && key !== "github" && key !== "markowin") fields.push({ label: "url", value: service.link });
+  // Extra services show the link the check used, when there is one.
+  if (service.link && key !== "github") fields.push({ label: "url", value: service.link });
 
   if (key === "github") {
     fields.push({ label: "base url", value: "https://api.marko.win" });
@@ -295,13 +275,6 @@ export function serviceDetailFrom(snapshot, key, info = {}) {
     fields.push({ label: "account", value: Array.isArray(info.accounts) && info.accounts.length ? info.accounts.join(", ") : "–" });
     fields.push({ label: "rate limit left", value: Number.isFinite(info.rateLimitRemaining) ? String(info.rateLimitRemaining) : "–" });
     fields.push({ label: "last failure", value: info.lastFailure ? String(info.lastFailure) : "–" });
-  }
-
-  if (key === "markowin") {
-    fields.push({ label: "public url", value: "https://marko.win/" });
-    fields.push({ label: "port", value: "8080" });
-    fields.push({ label: "process", value: "node, markoWin service" });
-    fields.push({ label: "uptime", value: uptimeText(process.uptime()) });
   }
 
   return {

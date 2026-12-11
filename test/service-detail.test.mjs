@@ -16,15 +16,6 @@ function snapshot() {
         checkedAt,
         link: "https://api.marko.win/v1/github/repos",
       },
-      {
-        key: "markowin",
-        name: "marko.win",
-        state: "up",
-        code: 200,
-        ms: 12,
-        checkedAt,
-        link: "https://marko.win/",
-      },
     ],
   };
 }
@@ -49,15 +40,7 @@ test("github detail shows the public routes, account, rate limit and failure", (
   assert.equal(JSON.stringify(detail).includes("127.0.0.1"), false);
 });
 
-test("marko.win detail shows its public url, port, process and uptime", () => {
-  const detail = serviceDetailFrom(snapshot(), "markowin");
-  assert.equal(valueOf(detail, "public url"), "https://marko.win/");
-  assert.equal(valueOf(detail, "port"), "8080");
-  assert.equal(valueOf(detail, "process"), "node, markoWin service");
-  assert.match(valueOf(detail, "uptime"), /^\d+ (s|m|h|d)/);
-});
-
-test("a missing value is a dash and an unknown key is null", () => {
+test("a missing value is a dash and a missing key is null", () => {
   const detail = serviceDetailFrom(
     { services: [{ key: "github", name: "github api", state: "unknown", code: null, ms: null, checkedAt, link: null }] },
     "github",
@@ -67,4 +50,5 @@ test("a missing value is a dash and an unknown key is null", () => {
   assert.equal(valueOf(detail, "rate limit left"), "–");
   assert.equal(valueOf(detail, "last failure"), "–");
   assert.equal(serviceDetailFrom(snapshot(), "nope"), null);
+  assert.equal(serviceDetailFrom(snapshot(), "markowin"), null);
 });
