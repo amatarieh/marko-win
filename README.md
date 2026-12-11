@@ -143,11 +143,17 @@ Four checks run, each on its own:
 | GitHub API | `http://127.0.0.1:9022/v1/github/repos` |
 | HAC Viewer | `http://127.0.0.1:9022/v1/hac/status` and `http://127.0.0.1:8140/healthz` |
 | marko.win | `https://marko.win/` |
-| Cloudflare tunnel | `https://hac.marko.win/healthz` through the tunnel |
+| Cloudflare tunnel | `https://hac.marko.win/consent`, then `https://api.marko.win/v1/health`, both through the tunnel |
 
-- Each check is a live call with a 3 second timeout. A failure or a slow
-  answer is `down`. A service that answers with a problem is `degraded`.
-  `unknown` means no check could run.
+- Each check is a live call with a 3 second timeout. A 2xx or 3xx answer is
+  `up`. An error answer or no answer in 3 seconds is `down`. A service that
+  answers but reports a problem is `degraded`.
+- `unknown` means the call could not be made: a name that did not resolve, a
+  refused connection or a broken secure connection. The detail gives the
+  reason, for example "hac.marko.win: The name did not resolve". A check that
+  cannot run must not look like a service that failed.
+- `test/services.test.mjs` uses a fake call to check the up case, the timeout
+  case and the unknown case, so a false `down` cannot pass.
 - The results are kept for 30 seconds, so the page never hammers anything.
 - Extra services can be added in `api/apis.json`. They get a plain GET check.
   The file is empty now because the four above are built in.

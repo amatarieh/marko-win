@@ -8,10 +8,13 @@
 // - Every check is a live call with a 3 second timeout. Nothing is guessed.
 // - up: the call answered and the service said it is healthy.
 // - degraded: the call answered, but the service reported a problem.
-// - down: the call failed, was slow, or answered with an error status.
-// - unknown: no check could run (no URL, or the reader is not installed).
+// - down: the service answered with an error, or did not answer in time.
+// - unknown: no check could run. A name that does not resolve, a refused
+//   connection or a broken secure connection is unknown, not down, because
+//   that says nothing about the service itself.
 // - The answer is kept for 30 seconds, so a refresh does not hammer anything.
-// - The body of a failed answer is never read. No check carries a secret.
+// - The body of an answer is only read where a JSON answer is expected. No
+//   check carries a secret.
 
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -21,7 +24,15 @@ const CACHE_MS = 30 * 1000;
 const TIMEOUT_MS = 3000;
 const MAX_BYTES = 64 * 1024;
 const MAX_EXTRA = 20;
-const USER_AGENT = "api.marko.win/2.4 (+https://api.marko.win)";
+const USER_AGENT = "api.marko.win/2.5 (+https://api.marko.win)";
+
+// The tunnel check asks two public names that both go through the tunnel. The
+// first is the HAC app, the second is this API. Two names, so one broken host
+// name does not hide a working tunnel.
+const TUNNEL_URLS = [
+  "https://hac.marko.win/consent",
+  "https://api.marko.win/v1/health",
+];
 
 // The routes of the HAC service. They are shown when its entry is opened.
 const HAC_ROUTES = [
@@ -67,8 +78,8 @@ const FIXED = [
   {
     key: "tunnel",
     name: "Cloudflare tunnel",
-    check: "http",
-    url: "https://hac.marko.win/healthz",
+    check: "tunnel",
+    url: TUNNEL_URLS[0],
     link: "https://hac.marko.win/",
     note: "The tunnel that carries hac.marko.win to this machine.",
   },
@@ -99,21 +110,54 @@ function failure(message) {
   };
 }
 
-// One live call. Returns the answer, or null on a timeout or a network error.
-// The caller never reads a response body that it does not expect.
-async function call(url) {
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+// A promise rejection becomes a plain reason and a kind. "timeout" means the
+// service did not answer. "network" means the call could not be made at all:
+// no name, no route, no secure connection. That is unknown, not down.
+function describeError(error, timeoutMs = TIMEOUT_MS) {
+  if (error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return { kind: "timeout", reason: `No answer in ${Math.round(timeoutMs / 1000)} s` };
+  }
+
+  const code = String((error && error.cause && error.cause.code) || (error && error.code) || "");
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return { kind: "network", reason: "The name did not resolve" };
+  }
+  if (code === "ECONNREFUSED") {
+    return { kind: "network", reason: "The connection was refused" };
+  }
+  if (code === "ECONNRESET") {
+    return { kind: "network", reason: "The connection was reset" };
+  }
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH" || code === "EACCES") {
+    return { kind: "network", reason: "This machine has no route to it" };
+  }
+  if (/CERT|SSL|TLS|UNABLE_TO_VERIFY/.test(String((error && error.cause && error.cause.message) || (error && error.message) || ""))) {
+    return { kind: "network", reason: "The secure connection failed" };
+  }
+  return { kind: "network", reason: "Could not make the call" };
+}
+
+// One live call. Returns the answer, or a reason why there is none.
+async function call(url, { timeoutMs = TIMEOUT_MS, http = fetch } = {}) {
   const started = Date.now();
   try {
-    const response = await fetch(url, {
+    const response = await http(url, {
       method: "GET",
       redirect: "follow",
       headers: { "User-Agent": USER_AGENT, Accept: "application/json, text/html;q=0.5" },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return { response, ms: Date.now() - started };
   } catch (error) {
-    const timedOut = error && (error.name === "TimeoutError" || error.name === "AbortError");
-    return { error: timedOut ? "No answer in 3 seconds" : "Could not connect", ms: Date.now() - started };
+    return { ...describeError(error, timeoutMs), ms: Date.now() - started };
   }
 }
 
@@ -133,10 +177,67 @@ function drop(response) {
   if (response && response.body) response.body.cancel().catch(() => {});
 }
 
+function failed(error, timeoutMs, url) {
+  if (error.kind === "timeout") return { state: "down", detail: error.reason };
+  return { state: "unknown", detail: `${hostOf(url)}: ${error.reason}` };
+}
+
+// A 2xx or 3xx answer proves the tunnel carried the request to this machine.
+function goodStatus(status) {
+  return status > 0 && status < 400;
+}
+
+export async function checkTunnel({ urls = TUNNEL_URLS, timeoutMs = TIMEOUT_MS, http = fetch } = {}) {
+  const started = Date.now();
+  let lastError = null;
+  let lastStatus = null;
+  let lastHost = hostOf(urls[0] || "");
+
+  for (const url of urls) {
+    const host = hostOf(url);
+    lastHost = host;
+    const result = await call(url, { timeoutMs, http });
+
+    if (result.response) {
+      const { status } = result.response;
+      drop(result.response);
+      if (goodStatus(status)) {
+        return { state: "up", detail: `Tunnel answered on ${host}`, ms: Date.now() - started };
+      }
+      lastStatus = status;
+      lastError = null;
+      continue;
+    }
+
+    if (result.kind === "timeout") {
+      return {
+        state: "down",
+        detail: `No answer in ${Math.round(timeoutMs / 1000)} s`,
+        ms: Date.now() - started,
+      };
+    }
+    lastError = result;
+  }
+
+  if (lastStatus !== null) {
+    return {
+      state: "down",
+      detail: `Tunnel answered with HTTP ${lastStatus}`,
+      ms: Date.now() - started,
+    };
+  }
+
+  return {
+    state: "unknown",
+    detail: `${lastHost}: ${(lastError && lastError.reason) || "Could not make the call"}`,
+    ms: Date.now() - started,
+  };
+}
+
 // GitHub route: 200 with ok true is up. A stale copy is degraded.
-async function checkGithub(service) {
-  const result = await call(service.url);
-  if (!result.response) return { state: "down", detail: result.error, ms: result.ms };
+async function checkGithub(service, options) {
+  const result = await call(service.url, options);
+  if (!result.response) return failed(result, options.timeoutMs || TIMEOUT_MS, service.url);
 
   const { response, ms } = result;
   if (!response.ok) {
@@ -157,13 +258,18 @@ async function checkGithub(service) {
 
 // HAC route: both halves must answer. The API holds the school session; the
 // app is the page the owner opens. A school that cannot be reached, or an app
-// that does not answer while the API does, lowers it to degraded. A missing
-// reader module is unknown, not down.
+// that does not answer while the API does, lowers it to degraded.
 const HAC_APP_HEALTH = "http://127.0.0.1:8140/healthz";
 
-async function checkHac(service) {
-  const [result, appResult] = await Promise.all([call(service.url), call(HAC_APP_HEALTH)]);
-  if (!result.response) return { state: "down", detail: result.error, ms: result.ms };
+async function checkHac(service, options) {
+  const [result, appResult] = await Promise.all([
+    call(service.url, options),
+    call(HAC_APP_HEALTH, options),
+  ]);
+  if (!result.response) {
+    if (appResult.response) drop(appResult.response);
+    return failed(result, options.timeoutMs || TIMEOUT_MS, service.url);
+  }
 
   const { response, ms } = result;
   if (response.status === 503) {
@@ -195,20 +301,21 @@ async function checkHac(service) {
   return { state: "up", detail: `API and app answered. ${age}`, ms };
 }
 
-async function checkSimple(service) {
-  const result = await call(service.url);
-  if (!result.response) return { state: "down", detail: result.error, ms: result.ms };
+async function checkSimple(service, options) {
+  const result = await call(service.url, options);
+  if (!result.response) return failed(result, options.timeoutMs || TIMEOUT_MS, service.url);
 
   const { response, ms } = result;
   drop(response);
-  if (response.status > 0 && response.status < 400) return { state: "up", detail: `HTTP ${response.status}`, ms };
+  if (goodStatus(response.status)) return { state: "up", detail: `HTTP ${response.status}`, ms };
   return { state: "down", detail: `HTTP ${response.status}`, ms };
 }
 
-async function runCheck(service) {
-  if (service.check === "github") return checkGithub(service);
-  if (service.check === "hac") return checkHac(service);
-  return checkSimple(service);
+async function runCheck(service, options) {
+  if (service.check === "github") return checkGithub(service, options);
+  if (service.check === "hac") return checkHac(service, options);
+  if (service.check === "tunnel") return checkTunnel(options);
+  return checkSimple(service, options);
 }
 
 async function readExtra() {
@@ -238,7 +345,7 @@ function extraEntry(entry) {
   };
 }
 
-async function buildSnapshot() {
+async function buildSnapshot(options = {}) {
   const checkedAt = new Date().toISOString();
   const extras = (await readExtra()).map(extraEntry);
 
@@ -258,7 +365,7 @@ async function buildSnapshot() {
       }
 
       try {
-        const result = await runCheck(service);
+        const result = await runCheck(service, options);
         return { ...base, state: result.state, detail: result.detail, ms: result.ms };
       } catch {
         return { ...base, state: "unknown", detail: "The check could not run" };
