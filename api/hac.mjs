@@ -405,6 +405,9 @@ export function createHacApi({ coreDir, dataDir, log = () => {} } = {}) {
           if (error instanceof modules.errors.SchoolNetworkError) {
             throw new ApiError(502, "school_unreachable", "The school's site could not be reached.");
           }
+          if (error && error.name === "BrowserUnavailableError") {
+            throw new ApiError(503, "browser_unavailable", "The sign in browser did not start.");
+          }
           throw error;
         }
         locks.delete(ip);
