@@ -747,8 +747,16 @@ a.row-name:focus-visible {
   padding: 24px var(--row-pad) 28px;
 }
 
+.auth-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0;
+}
+
 .auth {
-  max-width: 430px;
+  width: fit-content;
+  max-width: min(430px, 100%);
 }
 
 .auth-kicker {
