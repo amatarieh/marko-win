@@ -1,6 +1,6 @@
-# marko.win / api.marko.win / status.marko.win / tester.marko.win
+# marko.win / api.marko.win / status.marko.win / tester.marko.win / alerts.marko.win
 
-Four sites, four Node processes, four Windows services. No build step, no
+Five sites, five Node processes, five Windows services. No build step, no
 framework, no npm dependencies.
 
 | Service | Port | Host | What it serves |
@@ -9,6 +9,7 @@ framework, no npm dependencies.
 | `markoApi` | 9022 | api.marko.win | The API index, docs and JSON API |
 | `markoStatus` | 9025 | status.marko.win | The live status page |
 | `markoTester` | 9030 | tester.marko.win | The password-protected test panel |
+| `markoAlerts` | 9035 | alerts.marko.win | Push, Discord and webhook alerts |
 
 Each service has its own process, port, log file, environment and automatic
 restart. A crash or a stop in one does not stop another. Every process listens
@@ -21,6 +22,7 @@ browser -> marko.win:8080          /  and  /api/repos
 browser -> api.marko.win:9022      /, /docs, /v1/*
 browser -> status.marko.win:9025   /, /v1/status, /v1/services/<key>
 browser -> tester.marko.win:9030   /, /login, /api/force, /api/clear, /api/logout
+browser -> alerts.marko.win:9035   /, /login, /api/overview, /api/config, /api/subscribe, /api/test, /api/test-all
 ```
 
 The status service checks the public names:
@@ -120,9 +122,39 @@ icacls C:\ProgramData\marko-win\tester /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F
 Never put the plain password in the repository, a log, an error message or a
 chat.
 
+## Alerts
+
+`alerts.marko.win` is the fifth service, on port 9035. It watches the same live
+checks as the status page (`github api` and `marko.win`), the API, status,
+tester and alerts health routes, the System event log for power changes, the
+listening process on each service port, and free disk, memory and sustained CPU.
+
+- Power events are read with the built-in Windows PowerShell `Get-WinEvent`:
+  kernel power loss, dirty and unexpected shutdown, planned restart and
+  shutdown, sleep and resume. No extra package is needed.
+- A state change makes one event. Down, degraded, up and unknown are separate.
+  The five minute window is per service and state; a recovery after a down is
+  never held back by it.
+- Channels are browser Web Push with VAPID, a Discord webhook and any JSON
+  webhook with a method and an optional shared-secret header. Each channel has
+  its own switch and event-kind list. One failed channel does not stop another.
+- The last 200 events stay in the data folder, newest first, with the channels
+  that received each one.
+- The login hash is the same salted `scrypt` hash as the tester, copied to the
+  alerts data folder. The VAPID private key, webhook URLs, header value and
+  history stay outside the repository. Saved URLs are shown masked.
+- The page uses the shared stylesheet and is full width on a desktop and one
+  column on a phone. The browser subscribes from the push card; the service
+  worker shows the notification when the page is closed.
+
+Data lives in `C:\ProgramData\marko-win\alerts`. The four older services and
+their ports are not changed by `install-alerts.ps1`.
+
 ## Windows services
 
-`install-services.ps1` installs all four services through `service/nssm.exe`.
+`install-services.ps1` installs the first four services through `service/nssm.exe`.
+`install-alerts.ps1` installs only the fifth, `markoAlerts`, and leaves the
+four older services running.
 It creates the data, tester and log folders, removes inherited ACLs, sets each
 service to start automatically and sets recovery to restart three times at
 5 second intervals.
@@ -149,6 +181,7 @@ Do not use `nssm restart`: it can leave a service in `Stop Pending`. Use
 | markoApi | `MARKO_ROLE=api`, `MARKO_PORT=9022`, `MARKO_LOG=...\api.log`, `MARKO_DATA_DIR=...\data` |
 | markoStatus | `MARKO_ROLE=status`, `MARKO_PORT=9025`, `MARKO_LOG=...\status.log`, `MARKO_DATA_DIR=...\data` |
 | markoTester | `MARKO_PORT=9030`, `MARKO_LOG=...\tester.log`, `MARKO_DATA_DIR=...\data`, `MARKO_TESTER_DATA=C:\ProgramData\marko-win\tester` |
+| markoAlerts | `MARKO_PORT=9035`, `MARKO_LOG=...\alerts.log`, `MARKO_DATA_DIR=...\data`, `MARKO_ALERTS_DATA=C:\ProgramData\marko-win\alerts` |
 
 `MARKO_GITHUB_TOKEN` is optional and machine-wide. It is read by the API
 process only, never written to disk or returned in a response.
@@ -161,6 +194,7 @@ process only, never written to disk or returned in a response.
 | `C:\ProgramData\marko-win\logs\api.log` | markoApi |
 | `C:\ProgramData\marko-win\logs\status.log` | markoStatus |
 | `C:\ProgramData\marko-win\logs\tester.log` | markoTester |
+| `C:\ProgramData\marko-win\logs\alerts.log` | markoAlerts |
 | `*-stdout.log` | nssm, crash text only |
 
 Each process rotates its own log at 256 KiB and keeps one older copy.
@@ -195,6 +229,7 @@ The tunnel stays on this machine. The routes are:
 | api.marko.win | `http://localhost:9022` |
 | status.marko.win | `http://localhost:9025` |
 | tester.marko.win | `http://localhost:9030` |
+| alerts.marko.win | `http://localhost:9035` |
 
 The status route must point to 9025. If it still points to 9022, the API
 process answers `421` for the status host and the public status page is down
@@ -223,8 +258,9 @@ npm test
 node tools/secret-audit.mjs
 ```
 
-The suite covers the two status rows, detail rows, and override expiry. It
-does not touch the network.
+The suite covers the two status rows, detail rows, override expiry, the alert
+state changes, cooldown, masking, message bodies and VAPID encryption. It does
+not touch the network.
 
 ## Known limits
 

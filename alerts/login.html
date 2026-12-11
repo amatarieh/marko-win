@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
+<title>alerts.marko.win</title>
+<meta name="description" content="server and service alerts for marko.win.">
+<link rel="canonical" href="https://alerts.marko.win/">
+<meta name="theme-color" content="#F5F5F5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F0F0F" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.svg?v=20261211-8" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png?v=20261211-8" type="image/png" sizes="32x32">
+<link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css?v=20261212-7">
+<script src="/overlay.js?v=20261212-1" defer></script>
+<script src="/login.js?v=20261212-1" defer></script>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="topbar">
+    <span class="brand-group">
+      <img class="brand-mark" src="/favicon.svg" alt="alerts.marko.win mark" width="16" height="16" data-tip="alerts.marko.win mark">
+      <a class="brand" href="https://alerts.marko.win/">alerts.marko.win</a>
+    </span>
+    <span class="topbar-meta">
+      <a class="topbar-link" href="https://status.marko.win">status.marko.win</a>
+    </span>
+  </header>
+
+  <main class="auth-page">
+    <section class="auth">
+      <p class="auth-kicker">alerts</p>
+      <h1 class="auth-title">sign in</h1>
+      <p class="auth-text">one password opens the channel settings, the thresholds and the event history.</p>
+      <p class="notice notice-error" id="login-error" role="alert" hidden></p>
+      <!--ERROR-->
+      <form class="auth-form" id="login-form" method="post" action="/login">
+        <label class="field-label" for="password">password</label>
+        <input class="field-input" id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+        <button class="button" type="submit">sign in</button>
+      </form>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <a class="foot-brand" href="https://alerts.marko.win/">alerts.marko.win</a>
+    <span class="foot-meta">private alert settings.</span>
+  </footer>
+
+</div>
+</body>
+</html>

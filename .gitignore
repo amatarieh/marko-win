@@ -3,6 +3,9 @@ node_modules/
 *.log
 service.log
 logs/
+alerts/data/
+alerts/*.json
+!alerts/package.json
 .env
 .env.*
 !.env.example

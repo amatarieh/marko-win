@@ -2,7 +2,7 @@
   "name": "marko-win",
   "version": "2.5.0",
   "private": false,
-  "description": "Four independent services: marko.win, api.marko.win, status.marko.win and the protected tester.marko.win panel.",
+  "description": "Five independent services: marko.win, api.marko.win, status.marko.win, the protected tester.marko.win panel and alerts.marko.win.",
   "type": "module",
   "license": "MIT",
   "author": "amatarieh",

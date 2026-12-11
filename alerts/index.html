@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
+<title>alerts.marko.win</title>
+<meta name="description" content="server and service alerts for marko.win.">
+<link rel="canonical" href="https://alerts.marko.win/">
+<meta name="theme-color" content="#F5F5F5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F0F0F" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.svg?v=20261211-8" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png?v=20261211-8" type="image/png" sizes="32x32">
+<link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css?v=20261212-7">
+<script src="/overlay.js?v=20261212-1" defer></script>
+<script src="/alerts.js?v=20261212-2" defer></script>
+</head>
+<body class="alerts-page">
+<div class="wrap">
+
+  <header class="topbar">
+    <span class="brand-group">
+      <img class="brand-mark" src="/favicon.svg" alt="alerts.marko.win mark" width="16" height="16" data-tip="alerts.marko.win mark">
+      <a class="brand" href="https://alerts.marko.win/">alerts.marko.win</a>
+    </span>
+    <span class="topbar-meta">
+      <a class="topbar-link" href="https://status.marko.win">status.marko.win</a>
+    </span>
+  </header>
+
+  <main>
+    <section class="panel alerts-panel">
+      <div class="panel-head">
+        <div>
+          <p class="auth-kicker">alerts</p>
+          <h1 class="auth-title">channels and events</h1>
+        </div>
+        <button class="button button-quiet" type="button" id="logout">sign out</button>
+      </div>
+      <p class="auth-text">one message for each state change. push, a Discord webhook and any JSON webhook can each receive their own kinds of events.</p>
+      <p class="load-note panel-note" id="page-status" role="status">reading the channels&hellip;</p>
+
+      <div class="alerts-grid">
+
+        <section class="alert-section alert-wide" id="channels" aria-labelledby="channels-title">
+          <h2 class="alert-h2" id="channels-title">channels</h2>
+          <p class="alert-lede">secrets stay on the server. a saved URL is shown masked and is never written to a page or a log.</p>
+          <div id="channel-list" class="channel-list"></div>
+        </section>
+
+        <section class="alert-section" id="rules" aria-labelledby="rules-title">
+          <h2 class="alert-h2" id="rules-title">rules and thresholds</h2>
+          <p class="alert-lede">the checks read public service states, Windows power events, process exits, free disk, memory and sustained cpu. one message per service per state in five minutes.</p>
+          <form id="threshold-form" class="alert-form">
+            <div class="alert-field">
+              <label class="field-label" for="disk-free">disk free below, percent</label>
+              <input class="field-input" id="disk-free" name="diskFreePercent" type="number" min="1" max="50" step="1" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="memory-high">memory above, percent</label>
+              <input class="field-input" id="memory-high" name="memoryPercent" type="number" min="1" max="100" step="1" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="cpu-high">cpu above, percent</label>
+              <input class="field-input" id="cpu-high" name="cpuPercent" type="number" min="1" max="100" step="1" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="cpu-sustained">cpu for, seconds</label>
+              <input class="field-input" id="cpu-sustained" name="cpuSustainedSeconds" type="number" min="5" max="600" step="5" required>
+            </div>
+            <div class="alert-actions">
+              <button class="button" type="submit">save thresholds</button>
+              <span class="alert-result" id="threshold-result" role="status"></span>
+            </div>
+          </form>
+        </section>
+
+        <section class="alert-section" id="test" aria-labelledby="test-title">
+          <h2 class="alert-h2" id="test-title">test</h2>
+          <p class="alert-lede">a test event is written to the history and sent to the selected channel. test all sends to each enabled channel.</p>
+          <div class="test-actions">
+            <button class="button button-quiet" type="button" data-test="push">test push</button>
+            <button class="button button-quiet" type="button" data-test="discord">test discord</button>
+            <button class="button button-quiet" type="button" data-test="webhook">test webhook</button>
+            <button class="button" type="button" data-test="all">test all</button>
+            <span class="alert-result" id="test-result" role="status"></span>
+          </div>
+        </section>
+
+        <section class="alert-section alert-wide" id="history" aria-labelledby="history-title">
+          <div class="alert-head-row">
+            <div>
+              <h2 class="alert-h2" id="history-title">event history</h2>
+              <p class="alert-lede">last 200 events, newest first, with the channels that received each one.</p>
+            </div>
+            <button class="button button-quiet" type="button" id="refresh">refresh</button>
+          </div>
+          <div id="history-list" class="history-list">
+            <p class="alert-note">reading the history&hellip;</p>
+          </div>
+        </section>
+
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span class="foot-left">
+      <a class="foot-brand" href="https://alerts.marko.win/">alerts.marko.win</a>
+      <a class="foot-link" href="https://status.marko.win">status</a>
+    </span>
+    <span class="foot-meta">push, discord, webhook.</span>
+  </footer>
+
+</div>
+</body>
+</html>
