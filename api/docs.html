@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
+<title>docs · api.marko.win</title>
+<meta name="description" content="the base urls, routes, auth and limits for the apis on api.marko.win.">
+<link rel="canonical" href="https://api.marko.win/docs">
+<meta name="theme-color" content="#F5F5F5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F0F0F" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.svg?v=20261211-8" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png?v=20261211-8" type="image/png" sizes="32x32">
+<link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css?v=20261211-23">
+<script src="/overlay.js?v=20261211-2" defer></script>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="topbar">
+    <span class="brand-group">
+      <img class="brand-mark" src="/favicon.svg" alt="api.marko.win mark" width="16" height="16" data-tip="api.marko.win mark">
+      <a class="brand" href="https://api.marko.win/">api.marko.win</a>
+    </span>
+    <span class="topbar-meta">
+      <a class="topbar-link" href="https://status.marko.win">status.marko.win</a>
+    </span>
+  </header>
+
+  <main>
+    <article class="docs">
+      <h1 class="docs-title">api docs</h1>
+      <p class="docs-lede">the apis on this machine, their base url and every route they serve. every route takes GET or HEAD.</p>
+
+      <section class="docs-section">
+        <h2 class="docs-h2">base url</h2>
+        <p class="docs-code">https://api.marko.win</p>
+      </section>
+
+      <section class="docs-section">
+        <h2 class="docs-h2">github api</h2>
+        <p class="docs-p">repository data for marko.win, from the github rest api. the token is optional and stays on this machine.</p>
+        <ul class="docs-routes">
+          <li class="docs-route"><code>/v1/github/repos</code><span>the public repositories for both accounts, newest push first</span></li>
+          <li class="docs-route"><code>/v1/status</code><span>the live checks, counts and time of the last check</span></li>
+          <li class="docs-route"><code>/v1/services/&lt;key&gt;</code><span>the detail for one service</span></li>
+          <li class="docs-route"><code>/v1/health</code><span>the service name, version and token state</span></li>
+        </ul>
+        <p class="docs-p">the list is cached for 60 seconds. forks are hidden, and a failed github call keeps the last good copy.</p>
+      </section>
+
+      <section class="docs-section">
+        <h2 class="docs-h2">auth and limits</h2>
+        <p class="docs-p">no key is needed. the github token is read from the machine environment and is never in a response. without a token github allows 60 requests an hour; with a read only token it allows 5000.</p>
+        <p class="docs-p">the api answers data routes from https://marko.win, https://status.marko.win and https://api.marko.win. every route takes GET or HEAD and refuses a request body.</p>
+      </section>
+
+      <section class="docs-section">
+        <h2 class="docs-h2">status</h2>
+        <p class="docs-p"><a href="https://status.marko.win">status.marko.win</a> checks github api and marko.win live, and opens one detail panel at a time.</p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="foot">
+    <span class="foot-left">
+      <a class="foot-brand" href="https://api.marko.win/">api.marko.win</a>
+      <a class="foot-link" href="https://status.marko.win">status</a>
+    </span>
+    <span class="foot-meta">api docs.</span>
+  </footer>
+
+</div>
+</body>
+</html>

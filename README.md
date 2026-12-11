@@ -1,15 +1,18 @@
-# marko.win / api.marko.win
+# marko.win / status.marko.win / api.marko.win
 
-Two sites, one Node process, one Windows service. No build step, no framework,
-no npm dependencies.
+Three sites, one Node process, one Windows service. No build step, no
+framework, no npm dependencies.
 
 | Port | Host | What it serves |
 | --- | --- | --- |
 | 8080 | marko.win | A list of the public GitHub repositories of two accounts |
-| 9022 | api.marko.win | A status page, a small JSON API, and the only code that calls GitHub |
+| 9022 | status.marko.win | The live status page for both sites |
+| 9022 | api.marko.win | The API index, the API docs and the JSON API |
 
-A Cloudflare tunnel publishes both ports. The server itself listens on
-`127.0.0.1` only, so nothing but the tunnel on this machine can reach it.
+A Cloudflare tunnel publishes both ports. The API port reads the host name:
+`status.marko.win` serves the status page, `api.marko.win` serves the API
+index. The server itself listens on `127.0.0.1` only, so nothing but the tunnel
+on this machine can reach it.
 
 ## Architecture
 
@@ -18,10 +21,9 @@ browser -> marko.win:8080  /  and  /api/repos
                               |
                               |  loopback, 4 s timeout
                               v
-browser -> api.marko.win:9022  /v1/github/repos -----> api.github.com
-                              |                        (cache 60 s, ETag)
-                              v
-                          /v1/status ----> one live check, 30 s cache
+browser -> status.marko.win:9022  /v1/status ----> two live checks, 30 s cache
+browser -> api.marko.win:9022     / + /docs + /v1/github/repos -----> api.github.com
+                                                                     (cache 60 s, ETag)
 ```
 
 Three rules keep it simple:
@@ -48,20 +50,27 @@ Port 8080 (marko.win):
 | GET, HEAD | `/api/repos` | The repository list as JSON (from the API) |
 | anything else | any path | `404` |
 
-Port 9022 (api.marko.win):
+Port 9022 (host name decides the page):
 
-| Method | Path | Answer |
-| --- | --- | --- |
-| GET, HEAD | `/` | The status page, `text/html` |
-| GET, HEAD | `/site.css`, `/api.js`, `/favicon.svg`, `/favicon-32.png`, `/assets/figtree-latin.woff2` | Static files |
-| GET, HEAD | `/v1/health` | `200` service and token state |
-| GET, HEAD | `/v1/status` | `200` the checks from `apis.json` |
-| GET, HEAD | `/v1/services/<key>` | `200` the read only detail for one row, `404` for an unknown key |
-| GET, HEAD | `/v1/github/repos` | `200` repository list, `502` when GitHub fails and no copy exists |
-| anything else | any path | `404` |
+| Host | Method | Path | Answer |
+| --- | --- | --- | --- |
+| `status.marko.win` | GET, HEAD | `/` | The status page, `text/html` |
+| `status.marko.win` | GET, HEAD | `/status.js` | Page script, `text/javascript` |
+| `api.marko.win` | GET, HEAD | `/` | The API index, `text/html` |
+| `api.marko.win` | GET, HEAD | `/index.js` | Index script, `text/javascript` |
+| `api.marko.win` | GET, HEAD | `/docs`, `/docs/`, `/docs.html` | The API docs page, `text/html` |
+| `api.marko.win` | GET, HEAD | `/status` | `302` to `https://status.marko.win` |
+| both | GET, HEAD | `/site.css`, `/overlay.js`, `/favicon.svg`, `/favicon-32.png`, `/assets/figtree-latin.woff2` | Shared files |
+| both | GET, HEAD | `/v1/health` | `200` service and token state |
+| both | GET, HEAD | `/v1/status` | `200` the two live checks |
+| both | GET, HEAD | `/v1/services/<key>` | `200` the read only detail for one row, `404` for an unknown key |
+| both | GET, HEAD | `/v1/github/repos` | `200` repository list, `502` when GitHub fails and no copy exists |
+| both | anything else | any path | `404` |
 
 Both ports refuse every other method with `405` and `Allow: GET, HEAD`, refuse
 a request body with `413`, and refuse an unknown `Host` with `421`.
+`api.marko.win` never serves the status page, and `status.marko.win` never
+serves the API index.
 
 ## Response shapes
 
@@ -122,11 +131,13 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 ```json
 {
   "ok": true,
-  "count": 1,
-  "summary": { "total": 1, "up": 1, "down": 0, "degraded": 0, "unknown": 0 },
+  "count": 2,
+  "summary": { "total": 2, "up": 2, "down": 0, "degraded": 0, "unknown": 0 },
   "services": [
     { "key": "github", "name": "github api", "state": "up", "detail": "GitHub answered", "code": 200,
-      "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." }
+      "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." },
+    { "key": "markowin", "name": "marko.win", "state": "up", "detail": "HTTP 200", "code": 200,
+      "link": "https://marko.win/", "note": "...", "checkedAt": "..." }
   ],
   "checkedAt": "...",
   "cacheSeconds": 30,
@@ -134,11 +145,12 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 }
 ```
 
-The page has one row:
+The page has two rows:
 
 | Row | Check |
 | --- | --- |
 | github api | `http://127.0.0.1:9022/v1/github/repos` |
+| marko.win | `https://marko.win/` |
 
 Each row also shows the HTTP reply code as a pill: green for 2xx, amber for 3xx,
 red for 4xx and 5xx, and grey with a dash when the check got no code.
@@ -157,7 +169,7 @@ red for 4xx and 5xx, and grey with a dash when the check got no code.
   down and unknown, so a false `down` or a missing badge cannot pass.
 - The results are kept for 30 seconds, so the page never hammers anything.
 - Extra services can be added in `api/apis.json`. They get a plain GET check.
-  The file is empty now because the one above is built in.
+  The file is empty now because the two above are built in.
 
 ## `api/apis.json`
 
@@ -306,8 +318,9 @@ git config core.hooksPath .githooks
 Full detail is in the threat model below. In short:
 
 - Only `GET` and `HEAD`. No request bodies. `Host` must be `marko.win`,
-  `api.marko.win`, `localhost` or `127.0.0.1`, else `421`. `Origin`, when
-  present, must be one of the two sites or a loopback port, else `403`.
+  `status.marko.win`, `api.marko.win`, `localhost` or `127.0.0.1`, else `421`.
+  `Origin`, when present, must be one of the three sites or a loopback port,
+  else `403`.
 - URL capped at 1024 characters, 64 headers, 10 s to send a request, 8 s for
   the headers, 15 s idle socket, 100 requests per connection.
 - 200 sockets in total and 60 per address, 4 requests in flight per client, and
@@ -362,9 +375,9 @@ Stop-Service markoWin -Force
 npm test
 ```
 
-The tests check the status row with fake calls: the one row, the summary
-counts, an error answer and a name that does not resolve. No test touches the
-network.
+The tests check both status rows with fake calls: the summary counts, an
+error answer, a name that does not resolve, and the marko.win detail. No test
+touches the network.
 
 ## License
 

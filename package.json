@@ -1,8 +1,8 @@
 {
   "name": "marko-win",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": false,
-  "description": "marko.win repositories page and the api.marko.win status and GitHub API.",
+  "description": "marko.win repositories, status.marko.win checks and the api.marko.win index and GitHub API.",
   "type": "module",
   "license": "MIT",
   "author": "amatarieh",

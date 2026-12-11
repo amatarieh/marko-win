@@ -7,7 +7,6 @@
   var root = document.getElementById("repos");
   var stamp = document.querySelector("[data-stamp]");
   var countNode = document.querySelector("[data-count]");
-  var cacheNode = document.querySelector("[data-cache]");
   if (!root) return;
 
   var openRow = null;
@@ -191,7 +190,6 @@
     clear(root);
     root.setAttribute("aria-busy", "false");
     if (countNode) countNode.textContent = "0 repositories";
-    if (cacheNode) cacheNode.textContent = "no cache yet";
 
     var box = el("div", "empty");
     box.appendChild(el("p", "empty-title", "no public repositories yet."));
@@ -219,11 +217,6 @@
     }
 
     if (countNode) countNode.textContent = plural(repos.length, "repository", "repositories");
-
-    var when = formatStamp(meta.fetchedAt);
-    var note = when ? (meta.cached ? "cache from " : "read ") + when : "no cache time";
-    if (meta.stale) note = "old " + note + ". the api is not answering";
-    if (cacheNode) cacheNode.textContent = note;
 
     if (meta.stale) {
       var notice = el("p", "notice");

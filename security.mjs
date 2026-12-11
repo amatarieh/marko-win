@@ -14,16 +14,19 @@ const STRIKE_WINDOW_MS = 2 * 60 * 1000;
 
 export const MAX_URL_LENGTH = 1024;
 
-const ALLOWED_HOSTS = new Set(["marko.win", "api.marko.win", "localhost", "127.0.0.1"]);
+const ALLOWED_HOSTS = new Set(["marko.win", "status.marko.win", "api.marko.win", "localhost", "127.0.0.1"]);
 
 const ALLOWED_ORIGINS = new Set([
   "https://marko.win",
+  "https://status.marko.win",
   "https://api.marko.win",
   "http://localhost:8080",
   "http://localhost:9022",
   "http://127.0.0.1:8080",
   "http://127.0.0.1:9022",
 ]);
+
+const CORS_ORIGINS = new Set(["https://marko.win", "https://status.marko.win", "https://api.marko.win"]);
 
 function isValidIp(value) {
   if (typeof value !== "string") return false;
@@ -70,11 +73,14 @@ export function clientKey(req) {
   return isValidIp(peer) ? peer : "local";
 }
 
-export function hostAllowed(req) {
+export function hostName(req) {
   const host = String(headerValue(req, "host") || "").trim().toLowerCase();
-  if (!host) return false;
-  const name = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
-  return ALLOWED_HOSTS.has(name);
+  if (!host) return "";
+  return host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
+}
+
+export function hostAllowed(req) {
+  return ALLOWED_HOSTS.has(hostName(req));
 }
 
 export function originAllowed(req) {
@@ -183,7 +189,7 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self'",
   "font-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' https://marko.win https://status.marko.win https://api.marko.win",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
@@ -204,10 +210,14 @@ export function securityHeaders() {
   };
 }
 
-// Data routes may be read by the site only. Never a wildcard origin.
-export function corsHeaders() {
+// Data routes may be read by the three sites only. Never a wildcard origin.
+// When a request carries an allowed Origin, echo that origin. Otherwise keep
+// the original site origin for clients that do not send one.
+export function corsHeaders(req) {
+  const origin = String(headerValue(req, "origin") || "").trim().toLowerCase();
+  const allow = CORS_ORIGINS.has(origin) ? origin : "https://marko.win";
   return {
-    "Access-Control-Allow-Origin": "https://marko.win",
+    "Access-Control-Allow-Origin": allow,
     "Access-Control-Allow-Methods": "GET, HEAD",
     "Access-Control-Allow-Headers": "Accept",
     Vary: "Origin",

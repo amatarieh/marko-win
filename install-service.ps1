@@ -46,7 +46,7 @@ if ($existing) {
 & $nssm set $serviceName AppParameters $server
 & $nssm set $serviceName AppDirectory $root
 & $nssm set $serviceName DisplayName 'marko.win site'
-& $nssm set $serviceName Description 'Serves the marko.win repositories page on port 8080 and the API status page on port 9022.'
+& $nssm set $serviceName Description 'Serves marko.win on port 8080, and the status and API pages on port 9022.'
 & $nssm set $serviceName Start SERVICE_AUTO_START
 # Two log files, on purpose:
 #   service.log         the app writes it and rotates it itself at 256 KiB

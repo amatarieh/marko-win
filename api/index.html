@@ -5,15 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
 <title>api.marko.win</title>
-<meta name="description" content="the services on this machine, each checked live: status, routes and the time of the last check.">
+<meta name="description" content="the home of the apis on this machine: one row per api, its live state and every route it serves.">
+<link rel="canonical" href="https://api.marko.win/">
 <meta name="theme-color" content="#F5F5F5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0F0F0F" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.svg?v=20261211-8" type="image/svg+xml">
 <link rel="icon" href="/favicon-32.png?v=20261211-8" type="image/png" sizes="32x32">
 <link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/site.css?v=20261211-22">
-<script src="/overlay.js?v=20261211-1" defer></script>
-<script src="/api.js?v=20261211-19" defer></script>
+<link rel="stylesheet" href="/site.css?v=20261211-23">
+<script src="/overlay.js?v=20261211-2" defer></script>
+<script src="/index.js?v=20261211-1" defer></script>
 </head>
 <body>
 <div class="wrap">
@@ -21,28 +22,30 @@
   <header class="topbar">
     <span class="brand-group">
       <img class="brand-mark" src="/favicon.svg" alt="api.marko.win mark" width="16" height="16" data-tip="api.marko.win mark">
-      <a class="brand" href="/">api.marko.win</a>
+      <a class="brand" href="https://api.marko.win/">api.marko.win</a>
     </span>
     <span class="topbar-meta">
-      <span class="topbar-count" data-count data-tip="the number of services on this page">checking…</span>
-      <span class="topbar-note">each url is checked live with a 3 second timeout. the results are kept for 30 seconds.</span>
+      <span class="topbar-count" data-count data-tip="the number of apis on this page">reading…</span>
+      <a class="topbar-link" href="https://status.marko.win">status.marko.win</a>
     </span>
   </header>
 
   <main>
-    <div id="services" aria-live="polite" aria-busy="true">
-      <p class="load-note">checking the services&hellip;</p>
+    <div id="apis" aria-live="polite" aria-busy="true">
+      <p class="load-note">reading the apis&hellip;</p>
       <div class="skeleton" aria-hidden="true">
         <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
-        <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
       </div>
-      <noscript><p class="notice">this list is built by a small script. turn javascript on to see the status of each service.</p></noscript>
+      <noscript><p class="notice">this list is built by a small script. turn javascript on to see the apis.</p></noscript>
     </div>
   </main>
 
   <footer class="foot">
-    <span class="foot-brand">api.marko.win</span>
-    <span class="foot-meta" data-stamp>reading the service list&hellip;</span>
+    <span class="foot-left">
+      <a class="foot-brand" href="https://api.marko.win/">api.marko.win</a>
+      <a class="foot-link" href="/docs">docs</a>
+    </span>
+    <span class="foot-meta" data-stamp>reading the api list&hellip;</span>
   </footer>
 
 </div>

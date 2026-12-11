@@ -1,9 +1,14 @@
-// marko.win server. One Node process, two ports, two clearly separate pages.
+// marko.win server. One Node process, two ports, three host names.
 // The Windows service markoWin runs this file. Do not run start.cmd while the
 // service is running: the ports are taken.
 //
-//   8080  marko.win      site/portfolio.html  (+ GET /api/repos)
-//   9022  api.marko.win  api/api.html         (+ /v1/health, /v1/status, /v1/github/repos)
+//   8080  marko.win         site/portfolio.html  (+ GET /api/repos)
+//   9022  status.marko.win  status/status.html   (+ the same /v1 routes)
+//         api.marko.win     api/index.html       (+ /docs and every /v1 route)
+//
+// The API port detects the host name. status.marko.win gets the status page,
+// api.marko.win gets the API index. The JSON API stays on both names because
+// the status page checks itself over loopback.
 //
 // Only the API port talks to GitHub (api/github.mjs). The site asks the API
 // over loopback, so there is one GitHub cache and one budget, not two.
@@ -28,6 +33,7 @@ import {
   createLimiter,
   hasRequestBody,
   hostAllowed,
+  hostName,
   isLoopback,
   originAllowed,
   peerAddress,
@@ -106,10 +112,21 @@ const SITE_FILES = new Map(
   ].map((entry) => [entry.route, entry]),
 );
 
+const STATUS_FILES = new Map(
+  [
+    { route: "/", file: "status/status.html", type: "text/html; charset=utf-8", html: true },
+    { route: "/status.js", file: "status/status.js", type: "text/javascript; charset=utf-8" },
+    ...shared,
+  ].map((entry) => [entry.route, entry]),
+);
+
 const API_FILES = new Map(
   [
-    { route: "/", file: "api/api.html", type: "text/html; charset=utf-8", html: true },
-    { route: "/api.js", file: "api/api.js", type: "text/javascript; charset=utf-8" },
+    { route: "/", file: "api/index.html", type: "text/html; charset=utf-8", html: true },
+    { route: "/index.js", file: "api/index.js", type: "text/javascript; charset=utf-8" },
+    { route: "/docs", file: "api/docs.html", type: "text/html; charset=utf-8", html: true },
+    { route: "/docs/", file: "api/docs.html", type: "text/html; charset=utf-8", html: true },
+    { route: "/docs.html", file: "api/docs.html", type: "text/html; charset=utf-8", html: true },
     ...shared,
   ].map((entry) => [entry.route, entry]),
 );
@@ -182,6 +199,11 @@ function sendNotFound(res, asJson) {
     return;
   }
   sendPageError(res, 404, "Not found.");
+}
+
+function sendRedirect(res, location, method) {
+  res.writeHead(302, baseHeaders({ Location: location, "Content-Type": "text/html; charset=utf-8" }));
+  res.end(method === "HEAD" ? undefined : `<!doctype html><meta http-equiv="refresh" content="0;url=${location}"><p>Moved to <a href="${location}">${location}</a>.</p>`);
 }
 
 function sendTooMany(res, retryAfter, asJson) {
@@ -383,9 +405,12 @@ function makeApiHandler() {
   return (req, res) => {
     const method = req.method || "GET";
     const path = pathOf(req.url);
+    const host = hostName(req);
+    const onStatusHost = host === "status.marko.win";
+    const files = onStatusHost ? STATUS_FILES : API_FILES;
 
     const isData = Boolean(path && path.startsWith("/v1/"));
-    const cors = isData ? corsHeaders() : {};
+    const cors = isData ? corsHeaders(req) : {};
 
     const key = clientKey(req);
     const verdict = limiterFor(path).check(key);
@@ -401,6 +426,11 @@ function makeApiHandler() {
     res.once("close", () => apiConcurrency.leave(key));
 
     if (!guard(req, res, { asJson: isData, method, route: path })) return;
+
+    if (path === "/status" || path === "/status/") {
+      sendRedirect(res, onStatusHost ? "/" : "https://status.marko.win", method);
+      return;
+    }
 
     if (path === "/v1/health") {
       // token is a boolean. The value itself never leaves the process.
@@ -457,7 +487,7 @@ function makeApiHandler() {
       return;
     }
 
-    const entry = path ? API_FILES.get(path) : null;
+    const entry = path ? files.get(path) : null;
     if (!entry) {
       sendNotFound(res, false);
       return;

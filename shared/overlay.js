@@ -1,4 +1,4 @@
-// Shared overlay for image alt text and short descriptions. Both pages use
+// Shared overlay for image alt text and short descriptions. Every site uses
 // this file, so the panel, the arrow and the keyboard behaviour cannot drift.
 // The panel opens below the element and flips above only when there is no room.
 

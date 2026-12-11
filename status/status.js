@@ -1,4 +1,4 @@
-// Status page script for port 9022. No framework, no build step.
+// Status page script for the API port. No framework, no build step.
 // The checks come from GET /v1/status, which calls each service once and keeps
 // the answer for 30 seconds. One row opens at a time; its details come from
 // GET /v1/services/<key> only when it is opened.
@@ -26,6 +26,10 @@
     account: "the accounts this api reads",
     "rate limit left": "the github requests left in this hour",
     "last failure": "the last github error, or a dash when there was none",
+    "public url": "the public address of this site",
+    port: "the local port this site listens on",
+    process: "the windows service behind this site",
+    uptime: "how long this node process has run",
   };
 
   var openRow = null;
