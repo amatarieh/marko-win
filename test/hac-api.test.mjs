@@ -88,6 +88,10 @@ t("a data route without the session is 401", async () => {
     "/v1/hac/attendance",
     "/v1/hac/schedule",
     "/v1/hac/gpa",
+    "/v1/hac/reportcard",
+    "/v1/hac/ipr",
+    "/v1/hac/transcript",
+    "/v1/hac/rank",
     "/v1/hac/export.csv",
     "/v1/hac/export.pdf",
   ]) {

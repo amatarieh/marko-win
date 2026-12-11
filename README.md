@@ -176,7 +176,12 @@ layer.
 | GET, HEAD | `/v1/hac/assignments?course=` | Assignments per course. Course id optional. |
 | GET, HEAD | `/v1/hac/attendance` | Attendance events. |
 | GET, HEAD | `/v1/hac/schedule` | Classes and teacher contact details. |
-| GET, HEAD | `/v1/hac/gpa` | Cumulative GPA, or `null`. |
+| GET, HEAD | `/v1/hac/grades?quarter=` | Past marking period. The value comes from the school's own selector. |
+| GET, HEAD | `/v1/hac/gpa` | Cumulative, weighted and college GPA, each labelled. `null` when absent. |
+| GET, HEAD | `/v1/hac/reportcard` | Report card marks by course and term, or `offered: false`. |
+| GET, HEAD | `/v1/hac/ipr` | Interim progress reports, or `offered: false`. |
+| GET, HEAD | `/v1/hac/transcript` | Course history by year, or `offered: false`. |
+| GET, HEAD | `/v1/hac/rank` | Class rank and quartile, or `offered: false`. |
 | GET, HEAD | `/v1/hac/export.csv` | CSV of the cached view. `view` and `course` are optional. |
 | GET, HEAD | `/v1/hac/export.pdf` | PDF of the cached view. |
 

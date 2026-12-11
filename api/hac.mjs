@@ -46,6 +46,10 @@ const BASE_HEADERS = {
 const READ_ROUTES = new Set([
   "session",
   "grades",
+  "reportcard",
+  "ipr",
+  "transcript",
+  "rank",
   "assignments",
   "attendance",
   "schedule",
@@ -500,12 +504,20 @@ export function createHacApi({ coreDir, dataDir, log = () => {} } = {}) {
         return;
       }
 
-      const fields = query(url, name === "assignments" || name === "gpa" ? ["course"] : []);
+      const allowQuery = [];
+      if (name === "assignments" || name === "gpa") allowQuery.push("course");
+      if (name === "grades" || name === "assignments") allowQuery.push("quarter");
+      if (name === "ipr") allowQuery.push("date");
+      const fields = query(url, allowQuery);
       let courseId = "";
       try {
         courseId = modules.validate.requireCourseId(fields.course);
       } catch {
         throw new ApiError(400, "bad_query", "That course id is not valid.");
+      }
+      const quarter = (fields.quarter || "").slice(0, 40);
+      if (quarter && !/^[A-Za-z0-9._-]{1,40}$/.test(quarter)) {
+        throw new ApiError(400, "bad_query", "That marking period is not valid.");
       }
 
       const result = await modules.service.ensureData();
@@ -517,7 +529,13 @@ export function createHacApi({ coreDir, dataDir, log = () => {} } = {}) {
       };
 
       if (name === "grades") {
-        const courses = (snapshot.courses || []).map((course) => {
+        const picked = quarter
+          ? (snapshot.quarters || []).find((item) => item.value === quarter)
+          : null;
+        if (quarter && !picked) {
+          throw new ApiError(404, "no_quarter", "That marking period is not in the cached copy.");
+        }
+        const courses = ((picked ? picked.courses : snapshot.courses) || []).map((course) => {
           const points = modules.grades.pointsSummary(course);
           return {
             id: course.id,
@@ -530,7 +548,11 @@ export function createHacApi({ coreDir, dataDir, log = () => {} } = {}) {
             possible: points.possible,
           };
         });
-        send(req, res, 200, { ok: true, data: { courses }, meta });
+        send(req, res, 200, {
+          ok: true,
+          data: { quarter: picked ? { value: picked.value, label: picked.label } : null, courses },
+          meta,
+        });
         return;
       }
 
@@ -579,9 +601,73 @@ export function createHacApi({ coreDir, dataDir, log = () => {} } = {}) {
       }
 
       if (name === "gpa") {
+        const detail = snapshot.gpaDetail || {};
         send(req, res, 200, {
           ok: true,
-          data: { gpa: snapshot.gpa == null ? null : snapshot.gpa },
+          data: {
+            // "gpa" is the cumulative number kept for older clients.
+            gpa: snapshot.gpa == null ? null : snapshot.gpa,
+            cumulative: snapshot.gpa == null ? null : snapshot.gpa,
+            weighted: detail.weighted == null ? null : detail.weighted,
+            college: detail.college == null ? null : detail.college,
+            rank: detail.rank || null,
+            quartile: detail.quartile || null,
+            labels: {
+              cumulative: "Cumulative GPA",
+              weighted: "Weighted GPA",
+              college: "College GPA",
+            },
+          },
+          meta,
+        });
+        return;
+      }
+
+      if (name === "reportcard" || name === "ipr") {
+        const source = name === "reportcard" ? snapshot.reportCard : snapshot.ipr;
+        const offered = Boolean(source && source.offered);
+        send(req, res, 200, {
+          ok: true,
+          data: {
+            offered,
+            message: offered
+              ? null
+              : name === "reportcard"
+                ? "This school does not list a report card in HAC."
+                : "This school does not list interim progress reports in HAC.",
+            ...(name === "reportcard" ? { terms: source ? source.terms : [] } : source ? source : {}),
+          },
+          meta,
+        });
+        return;
+      }
+
+      if (name === "transcript") {
+        const source = snapshot.transcript || { offered: false, years: [] };
+        send(req, res, 200, {
+          ok: true,
+          data: {
+            offered: Boolean(source.offered),
+            message: source.offered ? null : "This school does not list a transcript in HAC.",
+            years: source.years || [],
+            gpa: snapshot.gpaDetail || {},
+          },
+          meta,
+        });
+        return;
+      }
+
+      if (name === "rank") {
+        const detail = snapshot.gpaDetail || {};
+        const offered = Boolean(detail.rank || detail.quartile);
+        send(req, res, 200, {
+          ok: true,
+          data: {
+            offered,
+            message: offered ? null : "This school does not list a class rank in HAC.",
+            rank: detail.rank || null,
+            quartile: detail.quartile || null,
+          },
           meta,
         });
         return;
