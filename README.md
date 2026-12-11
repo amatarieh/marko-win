@@ -56,6 +56,7 @@ Port 9022 (api.marko.win):
 | GET, HEAD | `/site.css`, `/api.js`, `/favicon.svg`, `/favicon-32.png`, `/assets/figtree-latin.woff2` | Static files |
 | GET, HEAD | `/v1/health` | `200` service and token state |
 | GET, HEAD | `/v1/status` | `200` the checks from `apis.json` |
+| GET, HEAD | `/v1/services/<key>` | `200` the read only detail for one row, `404` for an unknown key |
 | GET, HEAD | `/v1/github/repos` | `200` repository list, `502` when GitHub fails and no copy exists |
 | anything else | any path | `404` |
 

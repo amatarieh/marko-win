@@ -19,7 +19,7 @@ import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { authState, getGithubRepos } from "./api/github.mjs";
-import { getServices } from "./api/services.mjs";
+import { getServiceDetail, getServices } from "./api/services.mjs";
 import {
   MAX_URL_LENGTH,
   clientKey,
@@ -419,6 +419,23 @@ function makeApiHandler() {
         .then((data) => sendJson(res, 200, data, cors, method === "HEAD"))
         .catch(() => {
           log("api /v1/status: read failed");
+          sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
+        });
+      return;
+    }
+
+    if (path && path.startsWith("/v1/services/")) {
+      const key = path.slice("/v1/services/".length);
+      getServiceDetail(key)
+        .then((detail) => {
+          if (!detail) {
+            sendNotFound(res, true);
+            return;
+          }
+          sendJson(res, 200, { ok: true, service: detail }, cors, method === "HEAD");
+        })
+        .catch(() => {
+          log("api /v1/services: read failed");
           sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
         });
       return;

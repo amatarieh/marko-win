@@ -1,6 +1,7 @@
 // Status page script for port 9022. No framework, no build step.
 // The checks come from GET /v1/status, which calls each service once and keeps
-// the answer for 30 seconds.
+// the answer for 30 seconds. One row opens at a time; its details come from
+// GET /v1/services/<key> only when it is opened.
 
 (function () {
   "use strict";
@@ -10,6 +11,8 @@
   if (!root) return;
 
   var WORDS = { up: "up", down: "down", degraded: "degraded", unknown: "unknown" };
+  var openRow = null;
+  var altCount = 0;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -41,10 +44,7 @@
   }
 
   function badge(state) {
-    var node = el("span", "badge badge-" + state);
-    node.appendChild(el("span", "badge-dot"));
-    node.appendChild(document.createTextNode(WORDS[state]));
-    return node;
+    return el("span", "badge badge-" + state, WORDS[state]);
   }
 
   function codeClass(code) {
@@ -70,39 +70,104 @@
     return node;
   }
 
-  function openLink(href) {
-    var link = el("a", "row-link", "open");
-    link.href = href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    return link;
-  }
-
   function summaryLine(data) {
     var counts = data.summary || {};
     var line = el("p", "summary");
     line.appendChild(el("span", "summary-total", plural(Number(counts.total) || 0, "service", "services")));
 
     ["up", "degraded", "down", "unknown"].forEach(function (state) {
-      var item = el("span", "sum-pill sum-" + state, (Number(counts[state]) || 0) + " " + WORDS[state]);
-      line.appendChild(item);
+      line.appendChild(el("span", "sum-pill sum-" + state, (Number(counts[state]) || 0) + " " + WORDS[state]));
     });
 
     return line;
   }
 
+  function renderFields(panel, detail) {
+    clear(panel);
+    var list = el("dl", "detail-list");
+    (detail.fields || []).forEach(function (field) {
+      list.appendChild(el("dt", null, lower(field.label)));
+      list.appendChild(el("dd", null, lower(field.value)));
+    });
+    panel.appendChild(list);
+  }
+
+  function loadDetail(service, panel) {
+    clear(panel);
+    panel.appendChild(el("p", "detail-note", "loading…"));
+
+    fetch("/v1/services/" + encodeURIComponent(service.key), {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    })
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        if (!data || data.ok === false || !data.service) {
+          clear(panel);
+          panel.appendChild(el("p", "detail-note", "the details could not be read."));
+          return;
+        }
+        renderFields(panel, data.service);
+      })
+      .catch(function () {
+        clear(panel);
+        panel.appendChild(el("p", "detail-note", "the details could not be read."));
+      });
+  }
+
+  function closeRow(item) {
+    var button = item.querySelector(".row-main");
+    var panel = item.querySelector(".detail");
+    item.classList.remove("is-open");
+    if (button) button.setAttribute("aria-expanded", "false");
+    if (panel) panel.hidden = true;
+  }
+
+  function toggleRow(item, service) {
+    if (openRow === item) {
+      closeRow(item);
+      openRow = null;
+      return;
+    }
+    if (openRow) closeRow(openRow);
+    openRow = item;
+    item.classList.add("is-open");
+    var button = item.querySelector(".row-main");
+    var panel = item.querySelector(".detail");
+    if (button) button.setAttribute("aria-expanded", "true");
+    if (panel) {
+      panel.hidden = false;
+      loadDetail(service, panel);
+    }
+  }
+
   function serviceRow(service) {
     var item = el("li", "row");
-    var main = el("div", "row-main");
-    main.appendChild(el("span", "row-name", lower(service.name)));
+    var id = "detail-" + lower(service.key).replace(/[^a-z0-9-]/g, "-");
+    var button = el("button", "row-main");
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-controls", id);
+    button.appendChild(el("span", "row-name", lower(service.name)));
 
     var facts = el("span", "row-facts");
     facts.appendChild(badge(stateOf(service.state)));
     facts.appendChild(codePill(service));
     facts.appendChild(checkedPill(service));
-    if (service.link) facts.appendChild(openLink(service.link));
-    main.appendChild(facts);
-    item.appendChild(main);
+    button.appendChild(facts);
+
+    var panel = el("div", "detail");
+    panel.id = id;
+    panel.hidden = true;
+
+    button.addEventListener("click", function () {
+      toggleRow(item, service);
+    });
+
+    item.appendChild(button);
+    item.appendChild(panel);
     return item;
   }
 
@@ -144,6 +209,7 @@
     }
 
     clear(root);
+    openRow = null;
     root.setAttribute("aria-busy", "false");
 
     root.appendChild(summaryLine(data));
@@ -162,19 +228,36 @@
     }
   }
 
+  function setupAltViewer() {
+    var images = document.querySelectorAll("img[alt]");
+    Array.prototype.forEach.call(images, function (image) {
+      if (!image.alt || image.closest(".alt-wrap")) return;
+      altCount += 1;
+      var wrap = el("span", "alt-wrap");
+      image.parentNode.insertBefore(wrap, image);
+      wrap.appendChild(image);
+
+      var tag = el("span", "alt-tag", "alt");
+      tag.tabIndex = 0;
+      var pop = el("span", "alt-pop", lower(image.alt));
+      pop.id = "alt-pop-" + altCount;
+      pop.setAttribute("role", "tooltip");
+      tag.setAttribute("aria-describedby", pop.id);
+      wrap.appendChild(tag);
+      wrap.appendChild(pop);
+    });
+  }
+
   function load() {
     root.setAttribute("aria-busy", "true");
 
     fetch("/v1/status", { headers: { Accept: "application/json" }, cache: "no-store" })
       .then(function (response) {
-        return response.json().then(function (data) {
-          return { status: response.status, data: data };
-        });
+        return response.json();
       })
-      .then(function (result) {
-        var data = result.data || {};
-        if (data.ok === false) {
-          renderError(data.error, load);
+      .then(function (data) {
+        if (!data || data.ok === false) {
+          renderError(data ? data.error : null, load);
           return;
         }
         render(data);
@@ -187,5 +270,6 @@
       });
   }
 
+  setupAltViewer();
   load();
 })();

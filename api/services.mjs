@@ -18,6 +18,7 @@
 
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { githubInfo } from "./github.mjs";
 
 const DATA_FILE = fileURLToPath(new URL("./apis.json", import.meta.url));
 const CACHE_MS = 30 * 1000;
@@ -250,6 +251,83 @@ export async function buildSnapshot(options = {}) {
     cacheSeconds: CACHE_MS / 1000,
     checkedAt,
   };
+}
+
+function clockOf(iso) {
+  const date = new Date(iso);
+  if (!iso || Number.isNaN(date.getTime())) return "–";
+  return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function uptimeText(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days > 0) return `${days} d ${hours} h`;
+  if (hours > 0) return `${hours} h ${minutes} m`;
+  if (minutes > 0) return `${minutes} m`;
+  return `${total} s`;
+}
+
+// The read only shape the page shows when a row is opened. Every value comes
+// from a real check or a real process value. A missing value is a dash.
+export function serviceDetailFrom(snapshot, key, info = {}) {
+  const service = snapshot && Array.isArray(snapshot.services)
+    ? snapshot.services.find((row) => row.key === key)
+    : null;
+  if (!service) return null;
+
+  const fields = [];
+  const code = typeof service.code === "number" ? service.code : null;
+  const ms = typeof service.ms === "number" ? service.ms : null;
+  fields.push({ label: "answer", value: code === null ? (ms === null ? "–" : `no code in ${ms} ms`) : `${code} in ${ms === null ? "–" : ms + " ms"}` });
+  fields.push({ label: "last checked", value: clockOf(service.checkedAt) });
+  // The two named services show a public url below. Other services show the
+  // link the check used, when there is one.
+  if (service.link && key !== "github" && key !== "markowin") fields.push({ label: "url", value: service.link });
+
+  if (key === "github") {
+    fields.push({ label: "base url", value: "https://api.marko.win" });
+    fields.push({ label: "route", value: "/v1/github/repos" });
+    fields.push({ label: "route", value: "/v1/status" });
+    fields.push({ label: "route", value: "/v1/health" });
+    fields.push({ label: "account", value: Array.isArray(info.accounts) && info.accounts.length ? info.accounts.join(", ") : "–" });
+    fields.push({ label: "rate limit left", value: Number.isFinite(info.rateLimitRemaining) ? String(info.rateLimitRemaining) : "–" });
+    fields.push({ label: "last failure", value: info.lastFailure ? String(info.lastFailure) : "–" });
+  }
+
+  if (key === "markowin") {
+    fields.push({ label: "public url", value: "https://marko.win/" });
+    fields.push({ label: "port", value: "8080" });
+    fields.push({ label: "process", value: "node, markoWin service" });
+    fields.push({ label: "uptime", value: uptimeText(process.uptime()) });
+  }
+
+  return {
+    key: service.key,
+    name: service.name,
+    state: service.state,
+    code,
+    ms,
+    checkedAt: service.checkedAt || null,
+    fields,
+  };
+}
+
+export async function getServiceDetail(key) {
+  const snapshot = await getServices();
+  if (!snapshot || !Array.isArray(snapshot.services) || !snapshot.services.some((row) => row.key === key)) return null;
+
+  let info = {};
+  if (key === "github") {
+    try {
+      info = githubInfo();
+    } catch {
+      info = {};
+    }
+  }
+  return serviceDetailFrom(snapshot, key, info);
 }
 
 export async function getServices() {

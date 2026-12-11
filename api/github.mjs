@@ -63,6 +63,7 @@ let payload = null;
 let builtAt = 0;
 let inflight = null;
 let lastError = null;
+let lastRateLimit = null;
 
 class GithubError extends Error {
   constructor(code, message) {
@@ -117,6 +118,9 @@ async function getJson(path, etag, mayRetry = true) {
     throw new GithubError("network", timedOut ? "GitHub did not answer in time." : "GitHub could not be reached.");
   }
 
+  const remaining = response.headers.get("x-ratelimit-remaining");
+  if (remaining !== null && /^\d+$/.test(remaining)) lastRateLimit = Number(remaining);
+
   if (response.status === 304) {
     if (response.body) response.body.cancel().catch(() => {});
     return { notModified: true, etag, list: null };
@@ -131,8 +135,6 @@ async function getJson(path, etag, mayRetry = true) {
     return getJson(path, etag, false);
   }
   if (response.status === 401) throw new GithubError("unauthorized", "GitHub refused the request.");
-
-  const remaining = response.headers.get("x-ratelimit-remaining");
 
   if (response.status === 403 || response.status === 429) {
     throw new GithubError(
@@ -235,6 +237,16 @@ async function build() {
   builtAt = Date.now();
   lastError = null;
   return fresh;
+}
+
+// What the status detail panel may show. No token, no header, no path.
+export function githubInfo() {
+  return {
+    accounts: ACCOUNTS.slice(),
+    auth: tokenInUse() ? "token" : "anonymous",
+    rateLimitRemaining: lastRateLimit,
+    lastFailure: lastError,
+  };
 }
 
 export async function getGithubRepos() {
