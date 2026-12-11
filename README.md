@@ -22,7 +22,7 @@ browser -> marko.win:8080          /  and  /api/repos
 browser -> api.marko.win:9022      /, /docs, /v1/*
 browser -> status.marko.win:9025   /, /v1/status, /v1/services/<key>
 browser -> tester.marko.win:9030   /, /login, /api/force, /api/clear, /api/logout
-browser -> alerts.marko.win:9035   /, /login, /api/overview, /api/config, /api/subscribe, /api/test, /api/test-all
+browser -> alerts.marko.win:9035   /, /login, /api/overview, /api/config, /api/subscribe, /api/inbound, /api/test, /api/test-all
 ```
 
 The status service checks the public names:
@@ -129,20 +129,44 @@ and `marko.win`, the API, status, tester and alerts health routes, the System
 event log for power changes, the listening process on each service port, and
 free disk, memory and sustained CPU.
 
+The event catalog has 73 kinds across service state, power, resources,
+processes, data, security and digests. Each kind has a lower case label, a
+default level of `info`, `warn` or `critical`, and its own switch on every
+channel. The page can also set levels in the history filters.
+
+- Discord receives one rich embed per event: a state colour, a lower case
+title, a one sentence description, ordered fields, a footer with host, level
+and event id, and the embed timestamp. Fields are trimmed or dropped to stay
+inside Discord's 25 field and 6000 character limits, so a request never fails
+for being too large. The custom webhook receives the same fields as plain JSON.
 - Power events are read with the built-in Windows PowerShell `Get-WinEvent`:
   kernel power loss, dirty and unexpected shutdown, planned restart and
-  shutdown, sleep and resume. No extra package is needed.
+  shutdown, sleep and resume. No extra package is needed. Boot and 1, 7 and 30
+day uptime milestones are also reported.
 - A state change makes one event. Down, degraded, up and unknown are separate.
   The five minute window is per service and state; a recovery after a down is
-  never held back by it.
+  never held back by it. Slow responses, rising latency, flapping, HTTP code
+  changes, version changes and deploy finishes add detail without replacing
+  the state change.
 - Channels are browser Web Push with VAPID, a Discord webhook and any JSON
   webhook with a method and an optional shared-secret header. Each channel has
   its own switch and event-kind list. One failed channel does not stop another.
-- The last 200 events stay in the data folder, newest first, with the channels
-  that received each one.
+  A failed delivery is recorded as an event and is not allowed to stop checks.
+- Thresholds and intervals save on the server: disk free, memory, sustained
+  CPU, check interval, slow response, latency rise, flap count and window,
+  packet loss and uptime milestones.
+- Mute and snooze work per kind and per channel, with a timed maintenance
+  window that silences everything except `critical` events.
+- The last 200 events stay in the data folder, newest first, with their level
+  and the channels that received each one. The history filters by level,
+  service, kind and free text.
+- `POST /api/inbound` takes an authenticated, CSRF checked JSON body with
+  `kind`, `service`, `state`, `level`, `message` and optional `fields` for a
+  custom check or inbound alert.
 - The six digit PIN is stored as the same salted `scrypt` hash as the tester,
   copied to the alerts data folder. Five wrong tries are refused; the sixth
-  locks that address for 15 minutes. The VAPID private key, webhook URLs,
+  locks that address for 15 minutes. Wrong PIN, lockout and a new client
+  address are recorded as security events. The VAPID private key, webhook URLs,
   header value and history stay outside the repository. Saved URLs are shown
   masked.
 - The page uses the shared stylesheet and is full width on a desktop and one

@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { stat } from "node:fs/promises";
 import { timingSafeEqual, randomBytes, scryptSync } from "node:crypto";
-import { cpus, totalmem, freemem } from "node:os";
+import { cpus, totalmem, freemem, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -36,6 +36,8 @@ import {
   COOLDOWN_MS,
   EVENT_KINDS,
   EVENT_LABELS,
+  EVENT_LEVELS,
+  LEVELS,
   SERVICE_NAMES,
   SERVICE_PORTS,
   defaultConfig,
@@ -140,6 +142,14 @@ function loadState() {
     offline: Boolean(data.offline),
     failedChecks: Number(data.failedChecks) || 0,
     diskLow: Array.isArray(data.diskLow) ? data.diskLow : [],
+    lastMs: data.lastMs && typeof data.lastMs === "object" ? data.lastMs : {},
+    lastCode: data.lastCode && typeof data.lastCode === "object" ? data.lastCode : {},
+    slowSeen: data.slowSeen && typeof data.slowSeen === "object" ? data.slowSeen : {},
+    versions: data.versions && typeof data.versions === "object" ? data.versions : {},
+    flaps: data.flaps && typeof data.flaps === "object" ? data.flaps : {},
+    flapping: data.flapping && typeof data.flapping === "object" ? data.flapping : {},
+    uptimeMilestones: data.uptimeMilestones && typeof data.uptimeMilestones === "object" ? data.uptimeMilestones : {},
+    knownClients: Array.isArray(data.knownClients) ? data.knownClients : [],
   };
 }
 
@@ -409,67 +419,124 @@ function refreshCookie(session, extra = {}) {
 
 /* ---------- channel sends ---------- */
 
+function localTimeText(value = new Date()) {
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+      timeZoneName: "short",
+    }).format(value instanceof Date ? value : new Date(value));
+  } catch {
+    return formatTime(value);
+  }
+}
+
 async function sendDiscord(event) {
   const url = config.channels.discord.url;
-  if (!url) return false;
+  if (!url) return { channel: "discord", ok: false, skipped: true, status: 0, error: "no url" };
   try {
+    const body = discordBody(event, { host: hostname() });
+    log(`discord request ${JSON.stringify(body)}`);
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(discordBody(event)),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(10000),
     });
-    return response.ok;
-  } catch {
-    return false;
+    const detail = response.ok ? "" : (await response.text().catch(() => "")).slice(0, 200);
+    log(`discord response ${response.status}${detail ? ` ${detail}` : ""}`);
+    return { channel: "discord", ok: response.ok, status: response.status, error: detail };
+  } catch (error) {
+    log(`discord request failed ${error && error.message ? error.message : "unknown"}`);
+    return { channel: "discord", ok: false, status: 0, error: error && error.message ? error.message : "request failed" };
   }
 }
 
 async function sendWebhook(event) {
   const channel = config.channels.webhook;
-  if (!channel.url) return false;
+  if (!channel.url) return { channel: "webhook", ok: false, skipped: true, status: 0, error: "no url" };
   const headersOut = { "Content-Type": "application/json" };
   if (channel.headerName && channel.headerValue) headersOut[channel.headerName] = channel.headerValue;
   try {
+    const body = webhookBody(event, { host: hostname() });
+    log(`webhook request ${JSON.stringify(body)}`);
     const response = await fetch(channel.url, {
       method: channel.method,
       headers: headersOut,
-      body: JSON.stringify(webhookBody(event)),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(10000),
     });
-    return response.ok;
-  } catch {
-    return false;
+    const detail = response.ok ? "" : (await response.text().catch(() => "")).slice(0, 200);
+    log(`webhook response ${response.status}${detail ? ` ${detail}` : ""}`);
+    return { channel: "webhook", ok: response.ok, status: response.status, error: detail };
+  } catch (error) {
+    log(`webhook request failed ${error && error.message ? error.message : "unknown"}`);
+    return { channel: "webhook", ok: false, status: 0, error: error && error.message ? error.message : "request failed" };
   }
 }
 
 function pushPayload(event) {
   return {
+    id: event.id,
     kind: event.kind,
     service: event.service,
     state: event.state,
+    level: event.level,
     time: event.time,
     title: "alerts.marko.win",
-    body: `${EVENT_LABELS[event.kind] || event.kind}: ${event.service} — ${event.message}`,
+    body: `${EVENT_LABELS[event.kind] || event.kind}: ${event.service} - ${event.message}`,
+    fields: event.fields || {},
     url: "https://alerts.marko.win/",
   };
 }
 
-function wants(channel, kind, options) {
+function isMuted(channel, kind, now = Date.now()) {
+  return Number(config.mutes && config.mutes[kind] && config.mutes[kind][channel]) > now;
+}
+
+function maintenanceActive(now = Date.now()) {
+  return Number(config.maintenance && config.maintenance.until) > now;
+}
+
+function wants(channel, event, options) {
+  if (options.noChannels) return false;
   if (options.only) return options.only === channel;
-  if (options.force) return Boolean(config.channels[channel].enabled);
-  return Boolean(config.channels[channel].enabled) && config.channels[channel].kinds.includes(kind);
+  if (!config.channels[channel].enabled) return false;
+  if (isMuted(channel, event.kind)) return false;
+  if (maintenanceActive() && event.level !== "critical") return false;
+  if (options.force) return true;
+  if (!config.channels[channel].kinds.includes(event.kind)) return false;
+  return true;
 }
 
 async function emitEvent(input, options = {}) {
+  const level = LEVELS.includes(input.level) ? input.level : EVENT_LEVELS[input.kind] || "info";
+  const fields = input.fields && typeof input.fields === "object" ? { ...input.fields } : {};
   const event = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     time: formatTime(),
     kind: input.kind,
     service: input.service || "alerts.marko.win",
     state: input.state || null,
-    message: String(input.message || "").slice(0, 280),
+    level,
+    message: String(input.message || "").slice(0, 1000),
+    url: input.url || "",
+    port: input.port || null,
+    httpCode: input.httpCode || null,
+    responseMs: input.responseMs || null,
+    uptime: input.uptime || null,
+    fields,
   };
+  if (!fields.service) fields.service = event.service;
+  if (!fields.state && event.state) fields.state = event.state;
+  fields.level = event.level;
+  fields["event id"] = event.id;
+  fields["local time"] = localTimeText();
 
   if (!options.force) {
     // A recovery is never held back by the five minute window: if a down
@@ -486,28 +553,67 @@ async function emitEvent(input, options = {}) {
   }
 
   const jobs = [];
-  if (wants("push", event.kind, options)) {
+  if (wants("push", event, options)) {
     jobs.push(sendPushAll(subscriptions, pushPayload(event), vapid)
-      .then((result) => ({ channel: "push", ok: result.delivered > 0, removed: result.removed }))
-      .catch(() => ({ channel: "push", ok: false })));
+      .then((result) => ({
+        channel: "push",
+        ok: result.delivered > 0,
+        removed: result.removed,
+        failures: result.failures,
+        skipped: subscriptions.length === 0,
+        status: 0,
+        error: result.failures ? `${result.failures} endpoint failures` : "",
+      }))
+      .catch(() => ({ channel: "push", ok: false, skipped: false, status: 0, error: "request failed" })));
   }
-  if (wants("discord", event.kind, options)) {
-    jobs.push(sendDiscord(event).then((ok) => ({ channel: "discord", ok })));
-  }
-  if (wants("webhook", event.kind, options)) {
-    jobs.push(sendWebhook(event).then((ok) => ({ channel: "webhook", ok })));
-  }
+  if (wants("discord", event, options)) jobs.push(sendDiscord(event));
+  if (wants("webhook", event, options)) jobs.push(sendWebhook(event));
 
   const results = await Promise.allSettled(jobs);
   const delivered = [];
+  const failed = [];
+  let removed = 0;
   for (const result of results) {
-    if (result.status === "fulfilled" && result.value.ok) delivered.push(result.value.channel);
+    if (result.status !== "fulfilled") {
+      failed.push({ channel: "unknown", status: 0, error: "request failed" });
+      continue;
+    }
+    const value = result.value;
+    if (value.ok) delivered.push(value.channel);
+    else if (!value.skipped) failed.push({ channel: value.channel, status: value.status || 0, error: value.error || "" });
+    removed += Number(value.removed) || 0;
   }
 
   const entry = historyEntry(event, delivered);
   history.unshift(entry);
   saveHistory();
-  log(`event ${event.kind} ${event.service} channels=${delivered.join(",") || "none"}`);
+  log(`event ${event.kind} level=${event.level} ${event.service} channels=${delivered.join(",") || "none"}`);
+
+  for (const failure of failed) {
+    const kind = failure.channel === "webhook" && failure.status >= 500
+      ? "webhook_5xx"
+      : failure.channel === "webhook" && failure.status >= 400
+        ? "webhook_4xx"
+        : "alert_delivery_failure";
+    await emitEvent({
+      kind,
+      service: failure.channel,
+      state: "warn",
+      level: failure.status >= 500 ? "critical" : "warn",
+      message: `${failure.channel} delivery failed${failure.status ? ` with http ${failure.status}` : ""}`,
+      fields: { channel: failure.channel, "http code": failure.status || "none", "event id": event.id },
+    }, { noChannels: true });
+  }
+  if (removed > 0) {
+    await emitEvent({
+      kind: "push_endpoint_gone",
+      service: "push",
+      state: "warn",
+      level: "warn",
+      message: `${removed} push endpoint${removed === 1 ? " is" : "s are"} gone`,
+      fields: { channel: "push", "event id": event.id },
+    }, { noChannels: true });
+  }
   return entry;
 }
 
@@ -529,29 +635,44 @@ async function checkPublic(service) {
       signal: AbortSignal.timeout(3000),
     });
     const ms = Date.now() - started;
+    const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      response.body?.cancel().catch(() => {});
-      return { ...service, state: "down", code: response.status, ms, detail: `HTTP ${response.status}` };
+      return { ...service, state: "down", code: response.status, ms, detail: `HTTP ${response.status}`, version: null, errorCode: "HTTP" };
     }
-    response.body?.cancel().catch(() => {});
-    return { ...service, state: ms > 2000 ? "degraded" : "up", code: response.status, ms, detail: `HTTP ${response.status}` };
+    return {
+      ...service,
+      state: ms > config.thresholds.slowResponseMs ? "degraded" : "up",
+      code: response.status,
+      ms,
+      detail: `HTTP ${response.status}`,
+      version: payload && payload.version ? String(payload.version) : null,
+      errorCode: null,
+    };
   } catch (error) {
     const timeout = error && (error.name === "TimeoutError" || error.name === "AbortError");
+    const code = String((error && error.cause && error.cause.code) || (error && error.code) || "");
+    const cert = /CERT|SSL|TLS|UNABLE_TO_VERIFY/.test(String((error && error.cause && error.cause.message) || (error && error.message) || ""));
     return {
       ...service,
       state: timeout ? "down" : "unknown",
       code: null,
       ms: Date.now() - started,
-      detail: timeout ? "no answer in 3 s" : "check could not run",
+      detail: timeout ? "no answer in 3 s" : cert ? "the secure connection failed" : "check could not run",
+      version: null,
+      errorCode: cert ? "CERT" : code || "NETWORK",
     };
   }
 }
 
 let servicesPolling = false;
+let lastServicePoll = 0;
 
 async function pollServices(initial = false) {
   if (servicesPolling) return;
+  const intervalMs = Math.max(5, Number(config.thresholds.checkIntervalSeconds) || 15) * 1000;
+  if (!initial && lastServicePoll && Date.now() - lastServicePoll < intervalMs) return;
   servicesPolling = true;
+  lastServicePoll = Date.now();
   try {
     let base = null;
     try {
@@ -560,19 +681,124 @@ async function pollServices(initial = false) {
       base = null;
     }
     const known = new Map((base && Array.isArray(base.services) ? base.services : []).map((row) => [row.key, row]));
-    const github = known.get("github") || { key: "github", name: "github api", state: "unknown", code: null, detail: "check could not run" };
-    const marko = known.get("markowin") || { key: "markowin", name: "marko.win", state: "unknown", code: null, detail: "check could not run" };
+    const githubRow = known.get("github") || {};
+    const markoRow = known.get("markowin") || {};
+    const github = {
+      ...githubRow,
+      key: "github",
+      name: "github api",
+      state: githubRow.state || "unknown",
+      code: githubRow.code || null,
+      detail: githubRow.detail || "check could not run",
+      url: githubRow.link || "https://api.marko.win/",
+      port: 9022,
+      version: null,
+      errorCode: null,
+    };
+    const marko = {
+      ...markoRow,
+      key: "markowin",
+      name: "marko.win",
+      state: markoRow.state || "unknown",
+      code: markoRow.code || null,
+      detail: markoRow.detail || "check could not run",
+      url: markoRow.link || "https://marko.win/",
+      port: 8080,
+      version: null,
+      errorCode: null,
+    };
     const others = await Promise.all(PUBLIC_CHECKS.map(checkPublic));
     const list = [github, marko, ...others];
 
     const previous = state.serviceStates || {};
+    const previousMs = state.lastMs || {};
+    const previousCode = state.lastCode || {};
     if (initial || !Object.keys(previous).length) {
       state.serviceStates = Object.fromEntries(list.map((service) => [service.key, service.state]));
     } else {
       for (const change of stateChanges(previous, list)) {
-        await emitEvent(change);
+        const service = list.find((item) => item.name === change.service);
+        await emitEvent({
+          ...change,
+          fields: {
+            service: change.service,
+            state: change.state,
+            "public url": service ? service.url : "",
+            port: service ? String(service.port || "") : "",
+            "http code": service && service.code ? String(service.code) : "",
+            "response time": service && service.ms !== undefined ? `${service.ms} ms` : "",
+          },
+        });
       }
       state.serviceStates = Object.fromEntries(list.map((service) => [service.key, service.state]));
+    }
+
+    const now = Date.now();
+    for (const service of list) {
+      const key = service.key;
+      const oldState = previous[key];
+      const oldMs = Number(previousMs[key]) || 0;
+      const oldCode = previousCode[key];
+      if (service.state === "up" && oldState === "up" && Number(service.ms) >= config.thresholds.slowResponseMs && !state.slowSeen[key]) {
+        state.slowSeen[key] = true;
+        await emitEvent({
+          kind: "service_slow", service: service.name, state: "slow", level: "warn",
+          message: `${service.name} answered in ${service.ms} ms, above ${config.thresholds.slowResponseMs} ms`,
+          fields: { "public url": service.url, port: String(service.port || ""), "http code": String(service.code || ""), "response time": `${service.ms} ms` },
+        });
+      }
+      if (service.state !== "up") state.slowSeen[key] = false;
+      if (oldMs && service.ms - oldMs >= config.thresholds.latencyRiseMs && service.state !== "down") {
+        await emitEvent({
+          kind: "latency_rising", service: service.name, state: "warn", level: "warn",
+          message: `${service.name} latency rose by ${service.ms - oldMs} ms`,
+          fields: { "response time": `${service.ms} ms`, "last check": `${oldMs} ms` },
+        });
+      }
+      if (oldCode !== undefined && oldCode !== null && service.code !== null && oldCode !== service.code) {
+        await emitEvent({
+          kind: "http_code_changed", service: service.name, state: "warn", level: "warn",
+          message: `${service.name} http code changed from ${oldCode} to ${service.code}`,
+          fields: { "http code": String(service.code), "last check": String(oldCode) },
+        });
+      }
+      if (service.version && state.versions[key] && service.version !== state.versions[key]) {
+        await emitEvent({
+          kind: "version_changed", service: service.name, state: "info", level: "info",
+          message: `${service.name} version changed from ${state.versions[key]} to ${service.version}`,
+          fields: { version: service.version, "last check": state.versions[key] },
+        });
+        await emitEvent({
+          kind: "deploy_finished", service: service.name, state: "info", level: "info",
+          message: `${service.name} now reports version ${service.version}`,
+          fields: { version: service.version },
+        });
+      }
+      if (oldState && oldState !== service.state) {
+        const flaps = (state.flaps[key] || []).filter((stamp) => now - stamp < config.thresholds.flapWindowSeconds * 1000);
+        flaps.push(now);
+        state.flaps[key] = flaps;
+        if (flaps.length >= config.thresholds.flapCount && !state.flapping[key]) {
+          state.flapping[key] = true;
+          await emitEvent({
+            kind: "service_flapping", service: service.name, state: "critical", level: "critical",
+            message: `${service.name} changed state ${flaps.length} times in ${config.thresholds.flapWindowSeconds} seconds`,
+            fields: { state: service.state, "last check": `${flaps.length} changes` },
+          });
+        }
+      } else if (state.flaps[key] && state.flaps[key].every((stamp) => now - stamp >= config.thresholds.flapWindowSeconds * 1000)) {
+        state.flaps[key] = [];
+        state.flapping[key] = false;
+      }
+      if (service.state === "unknown" && service.errorCode === "ENOTFOUND") {
+        await emitEvent({ kind: "dns_failure", service: service.name, state: "down", level: "critical", message: `${service.name} dns name did not resolve`, fields: { "public url": service.url } });
+      }
+      if (service.state === "down" && service.errorCode === "CERT") {
+        await emitEvent({ kind: "cert_invalid", service: service.name, state: "down", level: "critical", message: `${service.name} certificate is invalid`, fields: { "public url": service.url } });
+      }
+      state.lastMs[key] = service.ms;
+      state.lastCode[key] = service.code;
+      if (service.version) state.versions[key] = service.version;
     }
 
     const reachable = list.some((service) => service.state === "up" || service.state === "degraded");
@@ -584,6 +810,7 @@ async function pollServices(initial = false) {
           kind: "server_offline",
           service: "server",
           state: "offline",
+          level: "critical",
           message: "all public service checks failed for three checks",
         });
       }
@@ -595,6 +822,7 @@ async function pollServices(initial = false) {
           kind: "server_online",
           service: "server",
           state: "online",
+          level: "info",
           message: "a public service check answered again",
         });
       }
@@ -659,14 +887,15 @@ async function pollPids(initial = false) {
       if (first) continue;
       if (oldPid && !nowPid) {
         state.pidCrashed[key] = true;
-        await emitEvent({ kind: "service_crashed", service: name, state: "down", message: `process on port ${port} exited` });
+        await emitEvent({ kind: "service_crashed", service: name, state: "down", level: "critical", message: `process on port ${port} exited`, fields: { port: String(port), "top process": `pid ${oldPid}` } });
+        await emitEvent({ kind: "port_not_listening", service: name, state: "down", level: "critical", message: `port ${port} is not listening`, fields: { port: String(port) } });
       } else if (oldPid && nowPid && oldPid !== nowPid) {
         state.pidCrashed[key] = false;
-        await emitEvent({ kind: "service_crashed", service: name, state: "down", message: `process on port ${port} exited` });
-        await emitEvent({ kind: "service_restarted", service: name, state: "up", message: `process on port ${port} restarted` });
+        await emitEvent({ kind: "service_crashed", service: name, state: "down", level: "critical", message: `process on port ${port} exited`, fields: { port: String(port), "top process": `pid ${oldPid}` } });
+        await emitEvent({ kind: "service_restarted", service: name, state: "up", level: "info", message: `process on port ${port} restarted`, fields: { port: String(port), "top process": `pid ${nowPid}` } });
       } else if (!oldPid && nowPid && state.pidCrashed[key]) {
         state.pidCrashed[key] = false;
-        await emitEvent({ kind: "service_restarted", service: name, state: "up", message: `process on port ${port} restarted` });
+        await emitEvent({ kind: "service_restarted", service: name, state: "up", level: "info", message: `process on port ${port} restarted`, fields: { port: String(port), "top process": `pid ${nowPid}` } });
       }
     }
     state.pids = next;
@@ -754,6 +983,7 @@ async function pollPower() {
         service: "server",
         state: mapped.kind,
         message: `${mapped.label} (event ${item.Id})`,
+        fields: { level: "info", "event id": String(item.Id) },
       });
     }
     state.powerRecordId = Math.max(state.powerRecordId, maxId);
@@ -792,24 +1022,23 @@ async function pollDisk() {
       const free = Number(drive.FreeSpace);
       if (!size || !free && free !== 0) continue;
       const percent = (free / size) * 100;
-      if (percent < config.thresholds.diskFreePercent) low.push(`${drive.DeviceID} ${Math.round(percent)}% free`);
-    }
-    const previous = new Set(state.diskLow || []);
-    if (!diskBaseline) {
-      state.diskLow = low;
-    } else {
-      for (const item of low) {
-        if (!previous.has(item)) {
-          await emitEvent({
-            kind: "disk_low",
-            service: `disk ${item.split(" ")[0]}`,
-            state: "low",
-            message: `${item} is below ${config.thresholds.diskFreePercent}%`,
-          });
-        }
+      if (percent < config.thresholds.diskFreePercent) {
+        low.push({ drive: String(drive.DeviceID || "disk"), text: `${drive.DeviceID} ${Math.round(percent)}% free`, percent });
       }
-      state.diskLow = low;
     }
+    const previous = new Set((state.diskLow || []).map((item) => (typeof item === "string" ? item : item.text)));
+    for (const item of low) {
+      if (!previous.has(item.text)) {
+        await emitEvent({
+          kind: "disk_low",
+          service: `disk ${item.drive}`,
+          state: "low",
+          message: `${item.text} is below ${config.thresholds.diskFreePercent}%`,
+          fields: { "disk free": item.text, drive: item.drive },
+        });
+      }
+    }
+    state.diskLow = low.map((item) => item.text);
     diskBaseline = true;
     saveState();
   } catch {
@@ -822,17 +1051,33 @@ async function pollDisk() {
 async function pollHealth() {
   const used = 100 * (1 - freemem() / totalmem());
   if (!memoryBaseline) {
-    state.memoryHigh = used >= config.thresholds.memoryPercent;
-  } else if (used >= config.thresholds.memoryPercent && !state.memoryHigh) {
+    memoryBaseline = true;
+    state.memoryHigh = false;
+  }
+  if (used >= config.thresholds.memoryPercent && !state.memoryHigh) {
     state.memoryHigh = true;
     await emitEvent({
       kind: "memory_high",
       service: "server",
       state: "high",
       message: `memory use is ${Math.round(used)}%, above ${config.thresholds.memoryPercent}%`,
+      fields: { memory: `${Math.round(used)}% of ${Math.round(totalmem() / 1024 / 1024)} mb` },
     });
   } else if (used < config.thresholds.memoryPercent && state.memoryHigh) {
     state.memoryHigh = false;
+  }
+  const days = process.uptime() / 86400;
+  for (const milestone of [1, 7, 30]) {
+    if (days < milestone || state.uptimeMilestones[String(milestone)]) continue;
+    state.uptimeMilestones[String(milestone)] = true;
+    await emitEvent({
+      kind: "uptime_milestone",
+      service: "server",
+      state: "info",
+      level: "info",
+      message: `server uptime reached ${milestone} day${milestone === 1 ? "" : "s"}`,
+      fields: { uptime: `${milestone} day${milestone === 1 ? "" : "s"}` },
+    });
   }
   memoryBaseline = true;
   saveState();
@@ -860,6 +1105,7 @@ function sampleCpu() {
         service: "server",
         state: "high",
         message: `cpu use is ${Math.round(percent)}%, above ${config.thresholds.cpuPercent}% for ${config.thresholds.cpuSustainedSeconds} s`,
+        fields: { cpu: `${Math.round(percent)}%` },
       });
     }
   } else {
@@ -876,7 +1122,10 @@ function overview(session) {
     csrf: session.csrf,
     config: publicChannelConfig(config),
     thresholds: config.thresholds,
-    eventKinds: EVENT_KINDS.map((kind) => ({ key: kind, label: EVENT_LABELS[kind] })),
+    levels: LEVELS,
+    mutes: config.mutes,
+    maintenance: config.maintenance,
+    eventKinds: EVENT_KINDS.map((kind) => ({ key: kind, label: EVENT_LABELS[kind], level: EVENT_LEVELS[kind] })),
     history: history.slice(0, 200),
     pushCount: subscriptions.length,
     vapidPublicKey: vapid.publicKey,
@@ -918,6 +1167,10 @@ async function saveChannelConfig(payload) {
   }
   if (input.thresholds && typeof input.thresholds === "object") {
     next.thresholds = { ...next.thresholds, ...input.thresholds };
+  }
+  if (input.mutes && typeof input.mutes === "object") next.mutes = input.mutes;
+  if (input.maintenance && typeof input.maintenance === "object") {
+    next.maintenance = { ...next.maintenance, ...input.maintenance };
   }
 
   config = normaliseConfig(next);
@@ -1105,6 +1358,11 @@ async function handler(req, res) {
     const attempt = attemptState(key);
     if (attempt.blocked) {
       log(`blocked pin attempt from ${key}`);
+      void emitEvent({
+        kind: "pin_lockout", service: "alerts.marko.win", state: "critical", level: "critical",
+        message: "pin lockout is still active for a client",
+        fields: { client: key, "last check": formatTime() },
+      });
       sendHtml(res, 429, await loginPage("too many wrong tries, try again in 15 minutes."), { "Retry-After": String(attempt.retryAfter || 1) });
       return;
     }
@@ -1117,12 +1375,32 @@ async function handler(req, res) {
     if (!/^\d{6}$/.test(pin) || !checkPin(pin, hash)) {
       const state = failedAttempt(key);
       log(`failed pin from ${key}`);
+      void emitEvent({
+        kind: "wrong_pin", service: "alerts.marko.win", state: "warn", level: "warn",
+        message: "a client entered a wrong pin",
+        fields: { client: key, "last check": formatTime() },
+      });
       if (state.locked) {
+        void emitEvent({
+          kind: "pin_lockout", service: "alerts.marko.win", state: "critical", level: "critical",
+          message: "a client is locked out after repeated wrong pins",
+          fields: { client: key, "last check": formatTime() },
+        });
         sendHtml(res, 429, await loginPage("too many wrong tries, try again in 15 minutes."), { "Retry-After": String(state.retryAfter || 900) });
         return;
       }
       sendHtml(res, 401, await loginPage("the pin is not correct."));
       return;
+    }
+    if (!state.knownClients.includes(key)) {
+      state.knownClients.push(key);
+      state.knownClients = state.knownClients.slice(-50);
+      saveState();
+      void emitEvent({
+        kind: "new_address_signin", service: "alerts.marko.win", state: "warn", level: "warn",
+        message: "a new client address signed in",
+        fields: { client: key, "last check": formatTime() },
+      });
     }
     attempts.delete(key);
     const session = newSession();
@@ -1157,7 +1435,7 @@ async function handler(req, res) {
   if (path === "/api/config") {
     try {
       await saveChannelConfig(payload);
-      sendJson(res, 200, { ok: true, config: publicChannelConfig(config), thresholds: config.thresholds }, refreshCookie(session));
+      sendJson(res, 200, { ok: true, config: publicChannelConfig(config), thresholds: config.thresholds, mutes: config.mutes, maintenance: config.maintenance }, refreshCookie(session));
     } catch (error) {
       sendJson(res, 400, { ok: false, error: { code: "bad_config", message: error.message } }, refreshCookie(session));
     }
@@ -1176,6 +1454,25 @@ async function handler(req, res) {
     subscriptions = subscriptions.slice(-50);
     saveSubscriptions();
     sendJson(res, 200, { ok: true, count: subscriptions.length }, refreshCookie(session));
+    return;
+  }
+
+  if (path === "/api/inbound") {
+    const kind = payload && payload.kind === "inbound_alert" ? "inbound_alert" : "custom_check";
+    const level = LEVELS.includes(payload && payload.level) ? payload.level : "info";
+    const entry = await emitEvent({
+      kind,
+      service: String((payload && payload.service) || "custom check").slice(0, 80),
+      state: String((payload && payload.state) || "info").slice(0, 40),
+      level,
+      message: String((payload && payload.message) || "an inbound alert was received").slice(0, 1000),
+      fields: payload && payload.fields && typeof payload.fields === "object" ? payload.fields : {},
+    });
+    sendJson(res, 200, {
+      ok: true,
+      channels: entry ? entry.channels : [],
+      message: entry && entry.channels.length ? `sent to ${entry.channels.join(", ")}` : "recorded without a channel",
+    }, refreshCookie(session));
     return;
   }
 
@@ -1231,6 +1528,16 @@ rotateLog();
 server.listen(PORT, BIND, () => {
   log(`listening on ${BIND}:${PORT}`);
   console.log(`alerts: http://${BIND}:${PORT} (loopback only)`);
+  setTimeout(() => {
+    void emitEvent({
+      kind: "boot",
+      service: "server",
+      state: "info",
+      level: "info",
+      message: `server booted at ${localTimeText()}`,
+      fields: { "last check": localTimeText(), uptime: "0 s" },
+    }, { force: true });
+  }, 2000);
   setTimeout(() => pollServices(true), 3000);
   setTimeout(() => pollPids(true), 2500);
   setTimeout(() => pollPower(), 4000);

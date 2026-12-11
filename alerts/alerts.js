@@ -8,6 +8,9 @@
   var cfg = null;
   var kinds = [];
   var history = [];
+  var mutes = {};
+  var maintenance = { until: 0, reason: "" };
+  var historyFilter = { search: "", level: "", service: "", kind: "" };
   var pushCount = 0;
   var vapidKey = "";
   var busy = false;
@@ -17,6 +20,9 @@
   var statusLine = document.getElementById("page-status");
   var testResult = document.getElementById("test-result");
   var thresholdResult = document.getElementById("threshold-result");
+  var muteResult = document.getElementById("mute-result");
+  var maintenanceResult = document.getElementById("maintenance-result");
+  var muteList = document.getElementById("mute-list");
 
   function text(value) {
     return document.createTextNode(value === null || value === undefined ? "" : String(value));
@@ -78,11 +84,16 @@
         cfg = data.config;
         kinds = data.eventKinds || [];
         history = data.history || [];
+        mutes = data.mutes || (data.config && data.config.mutes) || {};
+        maintenance = data.maintenance || (data.config && data.config.maintenance) || { until: 0, reason: "" };
         pushCount = data.pushCount || 0;
         vapidKey = data.vapidPublicKey || "";
         renderChannels();
         renderThresholds(data.thresholds);
+        renderMuteControls();
+        renderHistoryFilters();
         renderHistory();
+        renderMaintenance();
         setStatus("signed in. " + pushCount + " browser subscription" + (pushCount === 1 ? "" : "s") + ".");
       })
       .catch(function (error) {
@@ -97,6 +108,13 @@
       memoryPercent: "memory-high",
       cpuPercent: "cpu-high",
       cpuSustainedSeconds: "cpu-sustained",
+      checkIntervalSeconds: "check-interval",
+      slowResponseMs: "slow-response",
+      latencyRiseMs: "latency-rise",
+      flapCount: "flap-count",
+      flapWindowSeconds: "flap-window",
+      packetLossPercent: "packet-loss",
+      uptimeMilestones: "uptime-milestones",
     };
     Object.keys(fields).forEach(function (key) {
       var input = document.getElementById(fields[key]);
@@ -158,7 +176,7 @@
       input.checked = selected.indexOf(item.key) >= 0;
       input.setAttribute("data-kind", channel);
       label.appendChild(input);
-      label.appendChild(text(item.label));
+      label.appendChild(text(item.label + " · " + (item.level || "info")));
       grid.appendChild(label);
     });
     fieldset.appendChild(grid);
@@ -326,6 +344,13 @@
       memoryPercent: Number(document.getElementById("memory-high").value),
       cpuPercent: Number(document.getElementById("cpu-high").value),
       cpuSustainedSeconds: Number(document.getElementById("cpu-sustained").value),
+      checkIntervalSeconds: Number(document.getElementById("check-interval").value),
+      slowResponseMs: Number(document.getElementById("slow-response").value),
+      latencyRiseMs: Number(document.getElementById("latency-rise").value),
+      flapCount: Number(document.getElementById("flap-count").value),
+      flapWindowSeconds: Number(document.getElementById("flap-window").value),
+      packetLossPercent: Number(document.getElementById("packet-loss").value),
+      uptimeMilestones: document.getElementById("uptime-milestones").value.trim(),
     };
     api("/api/config", { thresholds: values })
       .then(function (data) {
@@ -368,28 +393,80 @@
     });
   }
 
+  function kindLabel(key) {
+    var match = kinds.filter(function (entry) { return entry.key === key; })[0];
+    return match ? match.label : key;
+  }
+
+  function fillSelect(node, values, selected, firstLabel) {
+    if (!node) return;
+    var keep = selected || "";
+    node.replaceChildren();
+    var first = document.createElement("option");
+    first.value = "";
+    first.textContent = firstLabel;
+    node.appendChild(first);
+    values.forEach(function (item) {
+      var option = document.createElement("option");
+      option.value = item.value;
+      option.textContent = item.label;
+      if (item.value === keep) option.selected = true;
+      node.appendChild(option);
+    });
+  }
+
+  function renderHistoryFilters() {
+    var services = [];
+    var seen = {};
+    history.forEach(function (item) {
+      if (!item.service || seen[item.service]) return;
+      seen[item.service] = true;
+      services.push({ value: item.service, label: item.service });
+    });
+    services.sort(function (a, b) { return a.label.localeCompare(b.label); });
+    fillSelect(document.getElementById("history-service"), services, historyFilter.service, "all services");
+    fillSelect(document.getElementById("history-kind"), kinds.map(function (item) {
+      return { value: item.key, label: item.label };
+    }), historyFilter.kind, "all kinds");
+  }
+
+  function historyMatches(item) {
+    var level = item.level || "info";
+    if (historyFilter.level && level !== historyFilter.level) return false;
+    if (historyFilter.service && item.service !== historyFilter.service) return false;
+    if (historyFilter.kind && item.kind !== historyFilter.kind) return false;
+    if (historyFilter.search) {
+      var haystack = [item.service, item.message, item.kind, kindLabel(item.kind), level].join(" ").toLowerCase();
+      if (haystack.indexOf(historyFilter.search.toLowerCase()) < 0) return false;
+    }
+    return true;
+  }
+
   function renderHistory() {
     if (!historyList) return;
     historyList.replaceChildren();
-    if (!history.length) {
+    var filtered = history.filter(historyMatches);
+    if (!filtered.length) {
       var empty = el("p", "alert-note");
-      empty.appendChild(text("no events yet."));
+      empty.appendChild(text(history.length ? "no events match these filters." : "no events yet."));
       historyList.appendChild(empty);
       return;
     }
-    history.forEach(function (item) {
+    filtered.forEach(function (item) {
       var row = el("article", "event-row");
       var time = el("time", "event-time");
       time.dateTime = String(item.time || "");
       time.appendChild(text(localTime(item.time)));
       var kind = el("span", "event-kind");
-      var match = kinds.filter(function (entry) { return entry.key === item.kind; })[0];
-      kind.appendChild(text(match ? match.label : item.kind));
+      kind.appendChild(text(kindLabel(item.kind)));
       var main = el("div", "event-main");
+      var level = el("span", "event-level event-level-" + (item.level || "info"));
+      level.appendChild(text(item.level || "info"));
       var service = el("span", "event-service");
       service.appendChild(text(item.service));
       var message = el("span", "event-message");
       message.appendChild(text(item.message));
+      main.appendChild(level);
       main.appendChild(service);
       main.appendChild(message);
       var channels = el("span", "event-channels");
@@ -410,6 +487,116 @@
     });
   }
 
+  function renderMuteControls() {
+    var kindSelect = document.getElementById("mute-kind");
+    if (kindSelect && !kindSelect.options.length) {
+      kinds.forEach(function (item) {
+        var option = document.createElement("option");
+        option.value = item.key;
+        option.textContent = item.label;
+        kindSelect.appendChild(option);
+      });
+    }
+    if (!muteList) return;
+    muteList.replaceChildren();
+    var active = [];
+    Object.keys(mutes).sort().forEach(function (kind) {
+      Object.keys(mutes[kind] || {}).forEach(function (channel) {
+        var until = Number(mutes[kind][channel]) || 0;
+        if (until > Date.now()) active.push({ kind: kind, channel: channel, until: until });
+      });
+    });
+    if (!active.length) {
+      muteList.appendChild(el("p", "alert-note", "no snoozes are active."));
+      return;
+    }
+    active.forEach(function (item) {
+      var row = el("div", "mute-row");
+      var name = el("strong", null, kindLabel(item.kind));
+      row.appendChild(name);
+      row.appendChild(text(" · " + item.channel + " until " + localTime(new Date(item.until).toISOString())));
+      var clear = el("button", "button button-quiet", "clear");
+      clear.type = "button";
+      clear.addEventListener("click", function () { clearMute(item.kind, item.channel); });
+      row.appendChild(clear);
+      muteList.appendChild(row);
+    });
+  }
+
+  function saveMutes(next) {
+    return api("/api/config", { mutes: next }).then(function (data) {
+      mutes = data.mutes || {};
+      renderMuteControls();
+      setResult(muteResult, "saved.");
+    });
+  }
+
+  function applyMute() {
+    var kind = document.getElementById("mute-kind").value;
+    var channel = document.getElementById("mute-channel").value;
+    var minutes = Math.floor(Number(document.getElementById("mute-minutes").value));
+    if (!kind || !channel || !Number.isFinite(minutes) || minutes < 1 || minutes > 10080) {
+      setResult(muteResult, "choose a kind, a channel and 1 to 10080 minutes.");
+      return;
+    }
+    var next = JSON.parse(JSON.stringify(mutes));
+    if (!next[kind]) next[kind] = {};
+    next[kind][channel] = Date.now() + minutes * 60000;
+    saveMutes(next).catch(function (error) { setResult(muteResult, error.message || "save failed."); });
+  }
+
+  function clearMute(kind, channel) {
+    var next = JSON.parse(JSON.stringify(mutes));
+    if (next[kind]) {
+      delete next[kind][channel];
+      if (!Object.keys(next[kind]).length) delete next[kind];
+    }
+    saveMutes(next).catch(function (error) { setResult(muteResult, error.message || "save failed."); });
+  }
+
+  function clearKind() {
+    var kind = document.getElementById("mute-kind").value;
+    if (!kind) return;
+    var next = JSON.parse(JSON.stringify(mutes));
+    delete next[kind];
+    saveMutes(next).catch(function (error) { setResult(muteResult, error.message || "save failed."); });
+  }
+
+  function renderMaintenance() {
+    if (!maintenanceResult) return;
+    var until = Number(maintenance && maintenance.until) || 0;
+    if (until > Date.now()) {
+      maintenanceResult.textContent = "maintenance until " + localTime(new Date(until).toISOString()) + ". critical events still send.";
+    } else {
+      maintenanceResult.textContent = "no maintenance window.";
+    }
+  }
+
+  function startMaintenance() {
+    var minutes = Math.floor(Number(document.getElementById("maintenance-minutes").value));
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 10080) {
+      setResult(maintenanceResult, "choose 1 to 10080 minutes.");
+      return;
+    }
+    api("/api/config", { maintenance: { until: Date.now() + minutes * 60000, reason: "manual maintenance" } })
+      .then(function (data) {
+        maintenance = data.maintenance || maintenance;
+        renderMaintenance();
+        setResult(maintenanceResult, "maintenance started.");
+      })
+      .catch(function (error) { setResult(maintenanceResult, error.message || "save failed."); });
+  }
+
+  function clearMaintenance() {
+    api("/api/config", { maintenance: { until: 0, reason: "" } })
+      .then(function (data) {
+        maintenance = data.maintenance || { until: 0, reason: "" };
+        renderMaintenance();
+        setResult(maintenanceResult, "maintenance cleared.");
+      })
+      .catch(function (error) { setResult(maintenanceResult, error.message || "save failed."); });
+  }
+
   function refreshHistory() {
     return fetch("/api/overview", { credentials: "same-origin" })
       .then(function (response) {
@@ -422,8 +609,13 @@
       .then(function (data) {
         if (!data) return;
         history = data.history || [];
+        mutes = data.mutes || mutes;
+        maintenance = data.maintenance || maintenance;
         pushCount = data.pushCount || 0;
+        renderHistoryFilters();
         renderHistory();
+        renderMuteControls();
+        renderMaintenance();
         setStatus("signed in. " + pushCount + " browser subscription" + (pushCount === 1 ? "" : "s") + ".");
       })
       .catch(function () {
@@ -490,6 +682,26 @@
 
   var thresholdForm = document.getElementById("threshold-form");
   if (thresholdForm) thresholdForm.addEventListener("submit", saveThresholds);
+
+  var search = document.getElementById("history-search");
+  if (search) search.addEventListener("input", function () { historyFilter.search = search.value; renderHistory(); });
+  ["history-level", "history-service", "history-kind"].forEach(function (id) {
+    var node = document.getElementById(id);
+    if (!node) return;
+    node.addEventListener("change", function () {
+      historyFilter[id.replace("history-", "")] = node.value;
+      renderHistory();
+    });
+  });
+
+  var muteApply = document.getElementById("mute-apply");
+  if (muteApply) muteApply.addEventListener("click", applyMute);
+  var muteClear = document.getElementById("mute-clear");
+  if (muteClear) muteClear.addEventListener("click", clearKind);
+  var maintenanceStart = document.getElementById("maintenance-start");
+  if (maintenanceStart) maintenanceStart.addEventListener("click", startMaintenance);
+  var maintenanceClear = document.getElementById("maintenance-clear");
+  if (maintenanceClear) maintenanceClear.addEventListener("click", clearMaintenance);
 
   var refresh = document.getElementById("refresh");
   if (refresh) refresh.addEventListener("click", refreshHistory);

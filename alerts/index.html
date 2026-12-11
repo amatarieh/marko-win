@@ -14,7 +14,7 @@
 <link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site.css?v=20261212-7">
 <script src="/overlay.js?v=20261212-1" defer></script>
-<script src="/alerts.js?v=20261212-2" defer></script>
+<script src="/alerts.js?v=20261212-3" defer></script>
 </head>
 <body class="alerts-page">
 <div class="wrap">
@@ -51,7 +51,7 @@
 
         <section class="alert-section" id="rules" aria-labelledby="rules-title">
           <h2 class="alert-h2" id="rules-title">rules and thresholds</h2>
-          <p class="alert-lede">the checks read public service states, Windows power events, process exits, free disk, memory and sustained cpu. one message per service per state in five minutes.</p>
+          <p class="alert-lede">the checks read public service states, Windows power events, process exits, free disk, memory and sustained cpu. one message per service per state in five minutes. intervals and thresholds save on the server.</p>
           <form id="threshold-form" class="alert-form">
             <div class="alert-field">
               <label class="field-label" for="disk-free">disk free below, percent</label>
@@ -67,13 +67,79 @@
             </div>
             <div class="alert-field">
               <label class="field-label" for="cpu-sustained">cpu for, seconds</label>
-              <input class="field-input" id="cpu-sustained" name="cpuSustainedSeconds" type="number" min="5" max="600" step="5" required>
+              <input class="field-input" id="cpu-sustained" name="cpuSustainedSeconds" type="number" min="5" max="3600" step="5" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="check-interval">check interval, seconds</label>
+              <input class="field-input" id="check-interval" name="checkIntervalSeconds" type="number" min="5" max="3600" step="5" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="slow-response">slow response above, ms</label>
+              <input class="field-input" id="slow-response" name="slowResponseMs" type="number" min="100" max="60000" step="100" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="latency-rise">latency rise above, ms</label>
+              <input class="field-input" id="latency-rise" name="latencyRiseMs" type="number" min="10" max="60000" step="10" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="flap-count">flap changes before warn</label>
+              <input class="field-input" id="flap-count" name="flapCount" type="number" min="2" max="20" step="1" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="flap-window">flap window, seconds</label>
+              <input class="field-input" id="flap-window" name="flapWindowSeconds" type="number" min="10" max="86400" step="10" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="packet-loss">packet loss above, percent</label>
+              <input class="field-input" id="packet-loss" name="packetLossPercent" type="number" min="1" max="100" step="1" required>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="uptime-milestones">uptime milestones, days</label>
+              <input class="field-input" id="uptime-milestones" name="uptimeMilestones" type="text" maxlength="40" required>
             </div>
             <div class="alert-actions">
               <button class="button" type="submit">save thresholds</button>
               <span class="alert-result" id="threshold-result" role="status"></span>
             </div>
           </form>
+        </section>
+
+        <section class="alert-section" id="mute" aria-labelledby="mute-title">
+          <h2 class="alert-h2" id="mute-title">mute and snooze</h2>
+          <p class="alert-lede">silence one kind on one channel for a short time, or start a maintenance window. maintenance sends only critical events.</p>
+          <div class="mute-form">
+            <div class="alert-field">
+              <label class="field-label" for="mute-kind">kind</label>
+              <select class="field-input" id="mute-kind"></select>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="mute-channel">channel</label>
+              <select class="field-input" id="mute-channel">
+                <option value="push">push</option>
+                <option value="discord">discord</option>
+                <option value="webhook">webhook</option>
+              </select>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="mute-minutes">minutes</label>
+              <input class="field-input" id="mute-minutes" type="number" min="1" max="10080" step="1" value="60">
+            </div>
+            <div class="alert-actions">
+              <button class="button button-quiet" type="button" id="mute-apply">snooze</button>
+              <button class="button button-quiet" type="button" id="mute-clear">clear kind</button>
+              <span class="alert-result" id="mute-result" role="status"></span>
+            </div>
+          </div>
+          <div id="mute-list" class="mute-list"></div>
+          <div class="maintenance-row">
+            <div class="alert-field">
+              <label class="field-label" for="maintenance-minutes">maintenance, minutes</label>
+              <input class="field-input" id="maintenance-minutes" type="number" min="1" max="10080" step="1" value="60">
+            </div>
+            <button class="button" type="button" id="maintenance-start">start maintenance</button>
+            <button class="button button-quiet" type="button" id="maintenance-clear">clear maintenance</button>
+            <span class="alert-result" id="maintenance-result" role="status"></span>
+          </div>
         </section>
 
         <section class="alert-section" id="test" aria-labelledby="test-title">
@@ -95,6 +161,29 @@
               <p class="alert-lede">last 200 events, newest first, with the channels that received each one.</p>
             </div>
             <button class="button button-quiet" type="button" id="refresh">refresh</button>
+          </div>
+          <div class="history-filters">
+            <div class="alert-field">
+              <label class="field-label" for="history-search">search</label>
+              <input class="field-input" id="history-search" type="search" placeholder="service, message or kind">
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="history-level">level</label>
+              <select class="field-input" id="history-level">
+                <option value="">all levels</option>
+                <option value="critical">critical</option>
+                <option value="warn">warn</option>
+                <option value="info">info</option>
+              </select>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="history-service">service</label>
+              <select class="field-input" id="history-service"><option value="">all services</option></select>
+            </div>
+            <div class="alert-field">
+              <label class="field-label" for="history-kind">kind</label>
+              <select class="field-input" id="history-kind"><option value="">all kinds</option></select>
+            </div>
           </div>
           <div id="history-list" class="history-list">
             <p class="alert-note">reading the history&hellip;</p>
