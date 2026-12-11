@@ -399,7 +399,7 @@ a.row-name:focus-visible {
 .badge-degraded { background: var(--warn); }
 .badge-unknown { background: var(--unknown); }
 
-/* The HAC entry: one row that opens to its own status and routes. */
+/* One row that opens to its own status and routes. */
 .group-item {
   position: relative;
 }

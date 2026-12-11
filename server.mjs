@@ -496,8 +496,8 @@ for (const [port, handler, label] of [
   });
 
   server.headersTimeout = 8000;
-  // The HAC routes may wait for the school's pages. That is normal for them
-  // and does not change how the other routes answer.
+  // The API routes get the longer limits. They do not change how the site
+  // routes answer.
   server.requestTimeout = port === API_PORT ? 65000 : 10000;
   server.timeout = port === API_PORT ? 70000 : 15000;
   server.keepAliveTimeout = 5000;

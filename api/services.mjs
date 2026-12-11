@@ -1,8 +1,8 @@
 // Service checks for the status page (port 9022 only).
 //
-// The four services are fixed in this file because each one needs its own
+// The two services are fixed in this file because each one needs its own
 // check. Extra entries may still be added in apis.json; they are checked with a
-// plain GET and shown after the fixed four.
+// plain GET and shown after the fixed two.
 //
 // Rules:
 // - Every check is a live call with a 3 second timeout. Nothing is guessed.
@@ -28,13 +28,6 @@ const MAX_BYTES = 64 * 1024;
 const MAX_EXTRA = 20;
 const USER_AGENT = "api.marko.win/2.5 (+https://api.marko.win)";
 
-// The app and the API are two URLs with two lives, so each has its own row and
-// its own badge. The app row checks the page service's health route. The API
-// row checks its health route and the public school status below it.
-const HAC_APP_URL = "https://hac.marko.win/healthz";
-const HAC_API_HEALTH_URL = "https://api.marko.win/v1/health";
-const HAC_API_SCHOOL_URL = "https://api.marko.win/v1/hac/status";
-
 const FIXED = [
   {
     key: "github",
@@ -43,22 +36,6 @@ const FIXED = [
     url: "http://127.0.0.1:9022/v1/github/repos",
     link: "https://api.marko.win/v1/github/repos",
     note: "Repository data for marko.win, through the existing route.",
-  },
-  {
-    key: "hacapp",
-    name: "HAC Viewer app",
-    check: "hacapp",
-    url: HAC_APP_URL,
-    link: "https://hac.marko.win",
-    note: "The app was removed. This row stays so its state can be watched.",
-  },
-  {
-    key: "hacapi",
-    name: "HAC Viewer API",
-    check: "hacapi",
-    url: HAC_API_HEALTH_URL,
-    link: "https://api.marko.win/v1/health",
-    note: "The HAC routes were removed. This row stays so its state can be watched.",
   },
   {
     key: "markowin",
@@ -194,89 +171,6 @@ async function checkGithub(service, options) {
   return { state: "up", detail: "GitHub answered", ms };
 }
 
-// The app row: its own health route, its own badge. A slow but correct answer
-// is degraded. An error or no answer in time is down. A name that does not
-// resolve or a refused connection stays unknown.
-async function checkHacApp(service, options = {}) {
-  const timeoutMs = options.timeoutMs || TIMEOUT_MS;
-  const slowMs = options.slowMs === undefined ? SLOW_MS : options.slowMs;
-  const started = Date.now();
-  const result = await call(service.url, { timeoutMs, http: options.http || fetch });
-  if (!result.response) return failed(result, timeoutMs, service.url);
-
-  const { response } = result;
-  const ms = Date.now() - started;
-  if (!response.ok) {
-    drop(response);
-    return { state: "down", detail: `HTTP ${response.status}`, ms };
-  }
-
-  const data = await readJson(response);
-  if (!data) return { state: "degraded", detail: "The answer was not readable", ms };
-  if (data.ok === false) return { state: "degraded", detail: "The app reported a problem", ms };
-  if (ms >= slowMs) return { state: "degraded", detail: `Slow answer: ${ms} ms`, ms };
-  return { state: "up", detail: `Answered in ${ms} ms`, ms };
-}
-
-// The API row: its health route, then the public school status. A health
-// answer that says the sign-in browser is missing (503) or that the school
-// cannot be reached is degraded, because the API works but cannot do its job.
-async function checkHacApi(service, options = {}) {
-  const timeoutMs = options.timeoutMs || TIMEOUT_MS;
-  const slowMs = options.slowMs === undefined ? SLOW_MS : options.slowMs;
-  const http = options.http || fetch;
-  const started = Date.now();
-  const [health, school] = await Promise.all([
-    call(HAC_API_HEALTH_URL, { timeoutMs, http }),
-    call(HAC_API_SCHOOL_URL, { timeoutMs, http }),
-  ]);
-  const ms = Date.now() - started;
-
-  if (!health.response) {
-    if (school.response) drop(school.response);
-    return failed(health, timeoutMs, HAC_API_HEALTH_URL);
-  }
-  if (!health.response.ok) {
-    drop(health.response);
-    if (school.response) drop(school.response);
-    return { state: "down", detail: `HTTP ${health.response.status}`, ms };
-  }
-
-  const healthData = await readJson(health.response);
-  if (!healthData) {
-    if (school.response) drop(school.response);
-    return { state: "degraded", detail: "The answer was not readable", ms };
-  }
-
-  if (!school.response) {
-    return { state: "degraded", detail: "The school status did not answer", ms };
-  }
-  if (school.response.status === 503) {
-    drop(school.response);
-    return { state: "degraded", detail: "The sign-in browser is missing", ms };
-  }
-  if (school.response.status === 404 || school.response.status === 410) {
-    drop(school.response);
-    // The HAC routes are gone. That is a real failure of this API row, not a
-    // partly working answer.
-    return { state: "down", detail: `The HAC routes are gone (HTTP ${school.response.status})`, ms };
-  }
-  if (!school.response.ok) {
-    drop(school.response);
-    return { state: "degraded", detail: `School status answered HTTP ${school.response.status}`, ms };
-  }
-
-  const schoolData = await readJson(school.response);
-  if (!schoolData || !schoolData.data) {
-    return { state: "degraded", detail: "The school status was not readable", ms };
-  }
-  if (schoolData.data.schoolReachable === false) {
-    return { state: "degraded", detail: "The school could not be reached", ms };
-  }
-  if (ms >= slowMs) return { state: "degraded", detail: `Slow answer: ${ms} ms`, ms };
-  return { state: "up", detail: `Answered in ${ms} ms`, ms };
-}
-
 async function checkSimple(service, options) {
   const result = await call(service.url, options);
   if (!result.response) return failed(result, options.timeoutMs || TIMEOUT_MS, service.url);
@@ -289,8 +183,6 @@ async function checkSimple(service, options) {
 
 async function runCheck(service, options) {
   if (service.check === "github") return checkGithub(service, options);
-  if (service.check === "hacapp") return checkHacApp(service, options);
-  if (service.check === "hacapi") return checkHacApi(service, options);
   return checkSimple(service, options);
 }
 
@@ -359,8 +251,6 @@ export async function buildSnapshot(options = {}) {
     checkedAt,
   };
 }
-
-export { checkHacApp, checkHacApi, HAC_APP_URL, HAC_API_HEALTH_URL, HAC_API_SCHOOL_URL };
 
 export async function getServices() {
   if (snapshot && Date.now() - Date.parse(snapshot.checkedAt) < CACHE_MS) {

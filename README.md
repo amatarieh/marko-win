@@ -21,7 +21,7 @@ browser -> marko.win:8080  /  and  /api/repos
 browser -> api.marko.win:9022  /v1/github/repos -----> api.github.com
                               |                        (cache 60 s, ETag)
                               v
-                          /v1/status ----> four live checks, 30 s cache
+                          /v1/status ----> two live checks, 30 s cache
 ```
 
 Three rules keep it simple:
@@ -121,15 +121,13 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 ```json
 {
   "ok": true,
-  "count": 4,
-  "summary": { "total": 4, "up": 4, "down": 0, "degraded": 0, "unknown": 0 },
+  "count": 2,
+  "summary": { "total": 2, "up": 2, "down": 0, "degraded": 0, "unknown": 0 },
   "services": [
     { "key": "github", "name": "GitHub API", "state": "up", "detail": "GitHub answered",
       "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." },
-    { "key": "hacapp", "name": "HAC Viewer app", "state": "up", "detail": "Answered in 240 ms",
-      "link": "https://hac.marko.win" },
-    { "key": "hacapi", "name": "HAC Viewer API", "state": "down", "detail": "The HAC routes are gone (HTTP 404)",
-      "link": "https://api.marko.win/v1/health" }
+    { "key": "markowin", "name": "marko.win", "state": "up", "detail": "HTTP 200",
+      "link": "https://marko.win/", "note": "...", "checkedAt": "..." }
   ],
   "checkedAt": "...",
   "cacheSeconds": 30,
@@ -142,34 +140,24 @@ Each URL has its own row and its own badge:
 | Row | Check |
 | --- | --- |
 | GitHub API | `http://127.0.0.1:9022/v1/github/repos` |
-| HAC Viewer app | `https://hac.marko.win` (health route) |
-| HAC Viewer API | `https://api.marko.win/v1/health`, then `/v1/hac/status` |
 | marko.win | `https://marko.win/` |
 
 - Each check is a live call with a 3 second timeout. A normal answer under
   2 seconds is `up`.
 - `degraded` means a slow answer over 2 seconds, or an answer that says a part
-  is missing or broken: for the API, the sign-in browser is missing or the
-  school cannot be reached.
+  is missing or broken.
 - `down` means an error answer, or no answer in 3 seconds.
 - Every row says what happened in one short line, for example "Answered in
   240 ms" or "No answer in 3 s".
 - `unknown` means the call could not be made: a name that did not resolve, a
   refused connection or a broken secure connection. The detail gives the
-  reason, for example "hac.marko.win: The name did not resolve". A check that
+  reason, for example "example.com: The name did not resolve". A check that
   cannot run must not look like a service that failed.
-- `test/status-rows.test.mjs` uses fake calls to check every state on both HAC
-  rows: up, slow degraded, unhealthy degraded, error down, timeout down and
-  unknown, so a false `down` or a missing badge cannot pass.
+- `test/status-rows.test.mjs` uses fake calls to check every row: up, error
+  down and unknown, so a false `down` or a missing badge cannot pass.
 - The results are kept for 30 seconds, so the page never hammers anything.
 - Extra services can be added in `api/apis.json`. They get a plain GET check.
-  The file is empty now because the four above are built in.
-
-## HAC API
-
-The HAC API was removed on 11 December 2026 with the HAC Viewer app.
-The two HAC rows stay on the status page as plain checks, so their state can
-be watched. No `/v1/hac/` route is served any more.
+  The file is empty now because the two above are built in.
 
 ## `api/apis.json`
 
@@ -366,8 +354,6 @@ Stop-Service markoWin -Force
   keeps the answer for 30 seconds.
 - No TLS in this process. Cloudflare terminates TLS and speaks plain HTTP to
   loopback.
-- The HAC API needs the HAC app's shared reader folder on this machine. That is
-  a second repository; this one does not contain the school selectors.
 - One Windows service, one machine. There is no second copy and no backup job.
 
 ## Tests
@@ -376,10 +362,9 @@ Stop-Service markoWin -Force
 npm test
 ```
 
-The HAC API tests start the router on a random loopback port and check the auth
-gate, the input checks, the CORS list, the host check, the 404 and the security
-headers. They read the shared reader from `HAC_CORE_DIR` and skip that suite if
-it is not present.
+The tests check the status rows with fake calls: the two rows, the summary
+counts, an error answer and a name that does not resolve. No test touches the
+network.
 
 ## License
 

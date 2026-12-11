@@ -158,7 +158,7 @@ async function getJson(path, etag, mayRetry = true) {
   return { notModified: false, etag: response.headers.get("etag") || null, list };
 }
 
-async function refreshAccount(login) {
+async function refreshLogin(login) {
   const known = accounts.get(login);
   const result = await getJson(
     `/users/${encodeURIComponent(login)}/repos?per_page=100&sort=updated&type=owner`,
@@ -191,7 +191,7 @@ async function build() {
   const order = [];
 
   for (const login of ACCOUNTS) {
-    const result = await refreshAccount(login);
+    const result = await refreshLogin(login);
     if (result.notModified) notModified += 1;
     order.push(result.login);
   }
