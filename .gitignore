@@ -1,0 +1,28 @@
+# Runtime and machine files. None of these belong in a public repository.
+node_modules/
+*.log
+service.log
+logs/
+.env
+.env.*
+
+# Third party Windows helper, downloaded, not ours to ship.
+service/nssm.exe
+
+# Local SSH bridge checkout: its own repository, with a private hosts.conf.
+ssh-bridge/
+
+# Desktop app state.
+.freebuff/
+
+# Keys and credentials, in case one is ever dropped here by mistake.
+*.pem
+*.key
+id_*_ed25519*
+hosts.conf
+token
+token.*
+
+# Editor noise.
+.DS_Store
+Thumbs.db

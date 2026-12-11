@@ -1,0 +1,17 @@
+[
+  {
+    "name": "api.marko.win GitHub API",
+    "check": "http",
+    "url": "http://127.0.0.1:9022/v1/health",
+    "link": "https://api.marko.win/v1/health",
+    "note": "This service. The health route is the self check."
+  },
+  {
+    "name": "example-service",
+    "check": "manual",
+    "status": "down",
+    "url": "",
+    "link": "",
+    "note": "Template row. Set check to http and give a url, or delete this row."
+  }
+]

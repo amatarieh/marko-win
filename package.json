@@ -1,0 +1,15 @@
+{
+  "name": "marko-win",
+  "version": "2.0.0",
+  "private": false,
+  "description": "marko.win repositories page and the api.marko.win status and GitHub API.",
+  "type": "module",
+  "license": "MIT",
+  "author": "amatarieh",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}
