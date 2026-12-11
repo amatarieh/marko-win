@@ -759,6 +759,10 @@ a.row-name:focus-visible {
   max-width: min(430px, 100%);
 }
 
+.panel {
+  max-width: none;
+}
+
 .auth-kicker {
   margin: 0 0 4px;
   font-size: var(--text-xs);
