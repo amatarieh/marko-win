@@ -49,7 +49,7 @@ state immediately after expiry.
 | Method | Path | Answer |
 | --- | --- | --- |
 | GET, HEAD | `/` | Repositories page |
-| GET, HEAD | `/health` | `200` uptime JSON |
+| GET, HEAD | `/health` | A small `{ "ok": true }` answer |
 | GET, HEAD | `/api/repos` | Repository list from the API |
 | GET, HEAD | `/site.css`, `/overlay.js`, `/portfolio.js`, `/favicon.svg`, `/favicon-32.png`, `/assets/figtree-latin.woff2` | Shared and page assets |
 
@@ -70,7 +70,7 @@ state immediately after expiry.
 | Method | Path | Answer |
 | --- | --- | --- |
 | GET, HEAD | `/` | Status page |
-| GET, HEAD | `/health` | `200` uptime JSON |
+| GET, HEAD | `/health` | A small `{ "ok": true }` answer |
 | GET, HEAD | `/v1/status` | The three public checks, with any live override applied |
 | GET, HEAD | `/v1/services/<key>` | Detail for one row |
 
