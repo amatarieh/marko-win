@@ -1,5 +1,6 @@
 // Status page script for port 9022. No framework, no build step.
-// The list comes from api/apis.json, through GET /v1/status.
+// The checks come from GET /v1/status, which calls each service once and keeps
+// the answer for 30 seconds.
 
 (function () {
   "use strict";
@@ -8,7 +9,7 @@
   var stamp = document.querySelector("[data-stamp]");
   if (!root) return;
 
-  var LABELS = { up: "Up", down: "Down", unknown: "Unknown" };
+  var WORDS = { up: "Up", down: "Down", degraded: "Degraded", unknown: "Unknown" };
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -31,39 +32,134 @@
     return count + " " + (count === 1 ? one : many);
   }
 
-  function serviceRow(service) {
-    var item = el("li", "row");
-    var main = el("div", "row-main");
+  function stateOf(value) {
+    return WORDS[value] ? value : "unknown";
+  }
 
-    main.appendChild(el("span", "row-name", service.name));
+  function badge(state) {
+    var node = el("span", "badge badge-" + state);
+    node.appendChild(el("span", "badge-dot"));
+    node.appendChild(document.createTextNode(WORDS[state]));
+    return node;
+  }
 
-    var facts = el("div", "facts facts-service");
-    var state = service.state === "up" || service.state === "down" ? service.state : "unknown";
-    var badge = el("span", "state state-" + state);
-    badge.appendChild(el("span", "state-mark"));
-    badge.appendChild(document.createTextNode(LABELS[state]));
-    facts.appendChild(badge);
+  function openLink(href) {
+    var link = el("a", "row-link", "Open");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  }
 
-    if (service.link) {
-      var link = el("a", "row-link", "Open");
-      link.href = service.link;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      facts.appendChild(link);
-    } else {
-      facts.appendChild(el("span"));
+  function summaryLine(data) {
+    var counts = data.summary || {};
+    var line = el("p", "summary");
+    line.appendChild(el("span", "summary-total", plural(Number(counts.total) || 0, "service", "services")));
+
+    ["up", "down", "degraded"].forEach(function (state) {
+      var item = el("span", "sum sum-" + state);
+      item.appendChild(el("span", "dot"));
+      item.appendChild(document.createTextNode((Number(counts[state]) || 0) + " " + WORDS[state].toLowerCase()));
+      line.appendChild(item);
+    });
+
+    if (Number(counts.unknown) > 0) {
+      var unknown = el("span", "sum sum-unknown");
+      unknown.appendChild(el("span", "dot"));
+      unknown.appendChild(document.createTextNode(counts.unknown + " unknown"));
+      line.appendChild(unknown);
     }
 
-    main.appendChild(facts);
-    item.appendChild(main);
+    return line;
+  }
 
+  function factsFor(service) {
+    var facts = el("span", "row-facts");
+    facts.appendChild(badge(stateOf(service.state)));
+    return facts;
+  }
+
+  function description(service) {
     var when = clock(service.checkedAt);
     var bits = [];
     if (service.detail) bits.push(service.detail + ".");
     if (service.note) bits.push(service.note);
     if (when) bits.push("Last checked " + when + ".");
-    if (bits.length) item.appendChild(el("p", "row-desc", bits.join(" ")));
+    return bits.length ? el("p", "row-desc", bits.join(" ")) : null;
+  }
 
+  function routeRow(route) {
+    var item = el("li", "route");
+
+    var head = el("div", "route-head");
+    head.appendChild(el("span", "route-method", route.method));
+    head.appendChild(el("span", "route-path", route.path));
+    if (route.access) head.appendChild(el("span", "owner", route.access));
+    item.appendChild(head);
+
+    if (route.note) item.appendChild(el("p", "route-note", route.note));
+    return item;
+  }
+
+  function groupRow(service) {
+    var item = el("li", "group-item");
+    var details = el("details", "group");
+
+    var top = el("summary", "group-summary");
+    var main = el("div", "row-main");
+    var name = el("span", "row-name", service.name);
+    main.appendChild(name);
+
+    var facts = el("span", "row-facts");
+    facts.appendChild(badge(stateOf(service.state)));
+    facts.appendChild(el("span", "caret"));
+    main.appendChild(facts);
+    top.appendChild(main);
+    details.appendChild(top);
+
+    var body = el("div", "group-body");
+    if (service.detail || service.note) {
+      var when = clock(service.checkedAt);
+      var bits = [];
+      if (service.detail) bits.push(service.detail + ".");
+      if (service.note) bits.push(service.note);
+      if (when) bits.push("Last checked " + when + ".");
+      body.appendChild(el("p", "group-note", bits.join(" ")));
+    }
+
+    var routes = Array.isArray(service.routes) ? service.routes : [];
+    if (routes.length) {
+      var list = el("ul", "routes");
+      routes.forEach(function (route) {
+        list.appendChild(routeRow(route));
+      });
+      body.appendChild(list);
+    }
+
+    if (service.link) {
+      body.appendChild(openLink(service.link));
+    }
+
+    details.appendChild(body);
+    item.appendChild(details);
+    return item;
+  }
+
+  function serviceRow(service) {
+    if (service.routes && service.routes.length) return groupRow(service);
+
+    var item = el("li", "row");
+    var main = el("div", "row-main");
+    main.appendChild(el("span", "row-name", service.name));
+
+    var facts = el("span", "row-facts");
+    facts.appendChild(badge(stateOf(service.state)));
+    if (service.link) facts.appendChild(openLink(service.link));
+    main.appendChild(facts);
+    item.appendChild(main);
+
+    var desc = description(service);
+    if (desc) item.appendChild(desc);
     return item;
   }
 
@@ -72,9 +168,8 @@
     root.setAttribute("aria-busy", "false");
 
     var box = el("div", "empty");
-    box.appendChild(el("p", "empty-title", "No APIs are running yet."));
-    box.appendChild(el("p", "empty-text",
-      "No API or service is in the list. When one is added to api/apis.json, it appears here with its status and the time of the last check."));
+    box.appendChild(el("p", "empty-title", "No services are in the list."));
+    box.appendChild(el("p", "empty-text", "The check list is empty. This page and its routes still work."));
     root.appendChild(box);
 
     if (stamp) stamp.textContent = "The list is empty.";
@@ -108,6 +203,8 @@
     clear(root);
     root.setAttribute("aria-busy", "false");
 
+    root.appendChild(summaryLine(data));
+
     var list = el("ul", "rows");
     services.forEach(function (service) {
       list.appendChild(serviceRow(service));
@@ -118,7 +215,7 @@
       var when = clock(data.checkedAt);
       stamp.textContent =
         plural(services.length, "service", "services") +
-        (when ? ". Checked " + when + "." : ".");
+        (when ? ". Checked " + when + ". Kept for 30 seconds." : ".");
     }
   }
 

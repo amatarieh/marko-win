@@ -26,6 +26,13 @@
   --line: #e3e3e3;
   --line-strong: #c8c8c8;
 
+  /* Status colours: solid fills, readable on the light page. */
+  --up: #157a45;
+  --down: #a3271d;
+  --warn: #8a5c00;
+  --unknown: #5c5c5c;
+  --badge-ink: #ffffff;
+
   /* Type scale: one family, four sizes. */
   --text-xs: 11px;
   --text-sm: 12px;
@@ -48,6 +55,13 @@
     --ink-soft: #a0a0a0;
     --line: #292929;
     --line-strong: #454545;
+
+    /* Dark: brighter fills, dark badge text, so the word stays crisp. */
+    --up: #4fc287;
+    --down: #f27a70;
+    --warn: #e2ab3f;
+    --unknown: #9a9a9a;
+    --badge-ink: #101010;
   }
 }
 
@@ -150,6 +164,7 @@ a {
 /* ---------- body ---------- */
 
 main {
+  flex: 1 0 auto;
   padding: 0;
 }
 
@@ -305,41 +320,200 @@ a.row-name:focus-visible {
 
 /* ---------- status page ---------- */
 
-.facts-service {
-  grid-template-columns: 62px 44px;
-  column-gap: 14px;
+/* Summary line: total, up, down, degraded. The word is always there, so the
+   colour is a second signal, not the only one. */
+.summary {
+  display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
+  gap: 3px 18px;
+  margin: 0;
+  padding: 12px var(--row-pad) 11px;
+  border-bottom: 1px solid var(--line-strong);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
 }
 
-.state {
-  display: inline-flex;
-  align-items: baseline;
-  justify-content: flex-end;
-  gap: 6px;
-  font-size: var(--text-sm);
+.summary-total {
   font-weight: 650;
   color: var(--ink);
 }
 
-.state-mark {
+.sum {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 650;
+}
+
+.dot {
   width: 7px;
   height: 7px;
   flex: none;
   border-radius: 1px;
-  background: var(--ink-soft);
+  background: currentColor;
 }
 
-.state-up .state-mark {
-  background: var(--ink);
+.sum-up { color: var(--up); }
+.sum-down { color: var(--down); }
+.sum-degraded { color: var(--warn); }
+.sum-unknown { color: var(--unknown); }
+
+.row-facts {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
 }
 
-.state-down .state-mark {
-  background: transparent;
-  border: 1.5px solid var(--ink);
+/* Squircle badge: solid fill, thin edge, dot and word. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px 1px 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: var(--unknown);
+  color: var(--badge-ink);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.015em;
+  line-height: 1.55;
+  white-space: nowrap;
 }
 
-.state-unknown .state-mark {
-  background: var(--line-strong);
+.badge-dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.9;
+}
+
+.badge-up { background: var(--up); }
+.badge-down { background: var(--down); }
+.badge-degraded { background: var(--warn); }
+.badge-unknown { background: var(--unknown); }
+
+/* The HAC entry: one row that opens to its own status and routes. */
+.group-item {
+  position: relative;
+}
+
+.rows > .row + .group-item::before,
+.rows > .group-item + .row::before {
+  content: "";
+  position: absolute;
+  left: var(--row-pad);
+  right: var(--row-pad);
+  top: 0;
+  height: 1px;
+  background: var(--line);
+}
+
+.group {
+  display: block;
+}
+
+.group-summary {
+  display: block;
+  padding: 10px var(--row-pad) 11px;
+  border-radius: var(--row-radius);
+  cursor: pointer;
+  list-style: none;
+}
+
+.group-summary::-webkit-details-marker {
+  display: none;
+}
+
+.group-summary:hover {
+  background: var(--hover);
+}
+
+.group-summary:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.group[open] > .group-summary {
+  background: var(--hover);
+}
+
+.caret {
+  width: 0;
+  height: 0;
+  flex: none;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--ink-soft);
+  transition: transform 120ms ease;
+}
+
+.group[open] .caret {
+  transform: rotate(180deg);
+}
+
+.group-body {
+  padding: 2px var(--row-pad) 12px;
+}
+
+.group-note {
+  margin: 0 0 6px;
+  max-width: 78ch;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+.routes {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 1px;
+  padding: 7px 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.route-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.route-method {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink-mid);
+}
+
+.route-path {
+  font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.route-note {
+  margin: 0;
+  max-width: 78ch;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  color: var(--ink-soft);
 }
 
 .row-link {
@@ -364,39 +538,6 @@ a.row-name:focus-visible {
 }
 
 /* ---------- empty, loading, error ---------- */
-
-/* API documentation block on api.marko.win. It only adds elements below the
-   service list, so the two pages keep their current look. */
-.docs {
-  margin-top: 28px;
-  padding: 16px var(--row-pad) 0;
-  border-top: 1px solid var(--line-strong);
-}
-
-.docs .empty-title {
-  margin-bottom: 4px;
-}
-
-.docs .empty-text {
-  margin-bottom: 8px;
-  max-width: 78ch;
-}
-
-.docs .rows {
-  margin: 4px 0 12px;
-}
-
-.docs .row-desc {
-  margin: 0;
-}
-
-.docs code {
-  font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace;
-  font-size: 0.92em;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  padding: 0 4px;
-}
 
 .empty {
   display: grid;
@@ -465,6 +606,10 @@ a.row-name:focus-visible {
   .sk {
     animation: none;
     opacity: 0.8;
+  }
+
+  .caret {
+    transition: none;
   }
 }
 
@@ -566,18 +711,13 @@ a.row-name:focus-visible {
 @media (max-width: 720px) {
   .row-main {
     grid-template-columns: minmax(0, 1fr);
-    row-gap: 2px;
+    row-gap: 4px;
   }
 
-  .facts,
-  .facts-service {
+  .facts {
     grid-template-columns: auto auto auto;
     justify-content: start;
     column-gap: 12px;
-  }
-
-  .facts-service {
-    grid-template-columns: auto auto;
   }
 
   .fact-stars,
@@ -585,12 +725,16 @@ a.row-name:focus-visible {
     text-align: left;
   }
 
-  .state {
+  .row-facts {
     justify-content: flex-start;
   }
 
   .row-link {
     justify-self: start;
+  }
+
+  .summary {
+    gap: 3px 14px;
   }
 }
 

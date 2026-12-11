@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
 <title>api.marko.win</title>
-<meta name="description" content="The APIs and services on this machine: name, status, time of the last check and a link.">
+<meta name="description" content="The services on this machine, each checked live: status, routes and the time of the last check.">
 <meta name="theme-color" content="#F5F5F5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0F0F0F" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.svg?v=20261211-8" type="image/svg+xml">
 <link rel="icon" href="/favicon-32.png?v=20261211-8" type="image/png" sizes="32x32">
 <link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/site.css?v=20261211-8">
-<script src="/api.js?v=20261211-8" defer></script>
+<link rel="stylesheet" href="/site.css?v=20261211-10">
+<script src="/api.js?v=20261211-10" defer></script>
 </head>
 <body>
 <div class="wrap">
@@ -28,66 +28,17 @@
       <div class="skeleton" aria-hidden="true">
         <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
         <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
+        <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
+        <div class="sk-row"><span class="sk sk-name"></span><span class="sk sk-line"></span></div>
       </div>
-      <noscript><p class="notice">This list is built by a small script. Turn JavaScript on to see the status of the services.</p></noscript>
+      <noscript><p class="notice">This list is built by a small script. Turn JavaScript on to see the status of each service.</p></noscript>
     </div>
-    <section class="docs" aria-labelledby="hac-title">
-      <h2 class="empty-title" id="hac-title">HAC API</h2>
-      <p class="empty-text">A personal, read-only view of one Home Access Center account, served from this same service on this same port. It is not a public proxy: every data route needs a session, and the school reader only ever contacts <code>esp-has-1.psd202.org</code>.</p>
-      <ul class="rows">
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/status</span><span class="owner">public</span></div>
-          <p class="row-desc">School reachability, last fetch time and cache age. No account data.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/session</span><span class="owner">public</span></div>
-          <p class="row-desc">Signed in or not, and when the session ends. No personal data.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">POST /v1/hac/login</span><span class="owner">public</span></div>
-          <p class="row-desc">JSON body with <code>username</code> and <code>password</code>. Signs in on the school's own page and sets an 8 hour session cookie.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">POST /v1/hac/logout</span><span class="owner">session</span></div>
-          <p class="row-desc">Ends the session and clears the cookie.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/grades</span><span class="owner">session</span></div>
-          <p class="row-desc">Per course: letter, percent, points and missing count.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/assignments?course=</span><span class="owner">session</span></div>
-          <p class="row-desc">Assignments per course, with category, score, points and the missing flag. The course id is optional.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/attendance</span><span class="owner">session</span></div>
-          <p class="row-desc">Attendance events as HAC lists them.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/schedule</span><span class="owner">session</span></div>
-          <p class="row-desc">Classes, periods, rooms and teacher contact details from HAC.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/gpa</span><span class="owner">session</span></div>
-          <p class="row-desc">Cumulative GPA when HAC publishes it.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/export.csv</span><span class="owner">session</span></div>
-          <p class="row-desc">CSV of the cached view. Optional <code>view</code> and <code>course</code> values.</p>
-        </li>
-        <li class="row">
-          <div class="row-main"><span class="row-name">GET /v1/hac/export.pdf</span><span class="owner">session</span></div>
-          <p class="row-desc">PDF of the cached view. Optional <code>view</code> and <code>course</code> values.</p>
-        </li>
-      </ul>
-      <p class="empty-text">CORS allows exactly two origins: <code>https://hac.marko.win</code> and <code>http://127.0.0.1:8140</code>. Login is limited per address and overall, and locks for 15 minutes after five failures. Data is cached for 15 minutes per kind. The API never returns a password, a school cookie, a session token or a raw school page.</p>
-    </section>
   </main>
 
   <footer class="foot">
     <span class="foot-brand">api.marko.win</span>
     <span class="foot-meta" data-stamp>Reading the service list&hellip;</span>
-    <span class="foot-note">Add a service by putting one entry in api/apis.json. This page does not change.</span>
+    <span class="foot-note">Each service is checked live with a 3 second timeout. The results are kept for 30 seconds. HAC Viewer opens to its routes.</span>
   </footer>
 
 </div>

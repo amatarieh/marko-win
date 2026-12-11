@@ -21,7 +21,7 @@ browser -> marko.win:8080  /  and  /api/repos
 browser -> api.marko.win:9022  /v1/github/repos -----> api.github.com
                               |                        (cache 60 s, ETag)
                               v
-                          /v1/status ----> checks in api/apis.json
+                          /v1/status ----> four live checks, 30 s cache
 ```
 
 Three rules keep it simple:
@@ -122,17 +122,35 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 ```json
 {
   "ok": true,
-  "count": 1,
+  "count": 4,
+  "summary": { "total": 4, "up": 4, "down": 0, "degraded": 0, "unknown": 0 },
   "services": [
-    { "name": "marko.win github api", "check": "http", "state": "up",
-      "detail": "HTTP 200", "link": "https://api.marko.win/v1/health",
-      "note": "Serves the repository data for marko.win.", "checkedAt": "..." }
+    { "key": "github", "name": "GitHub API", "state": "up", "detail": "GitHub answered",
+      "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." },
+    { "key": "hac", "name": "HAC Viewer", "state": "up", "detail": "API and app answered. No account signed in yet",
+      "routes": [ { "method": "GET", "path": "/v1/hac/grades", "access": "session", "note": "..." } ] }
   ],
   "checkedAt": "...",
-  "cacheSeconds": 60,
+  "cacheSeconds": 30,
   "cached": false
 }
 ```
+
+Four checks run, each on its own:
+
+| Service | Check |
+| --- | --- |
+| GitHub API | `http://127.0.0.1:9022/v1/github/repos` |
+| HAC Viewer | `http://127.0.0.1:9022/v1/hac/status` and `http://127.0.0.1:8140/healthz` |
+| marko.win | `https://marko.win/` |
+| Cloudflare tunnel | `https://hac.marko.win/healthz` through the tunnel |
+
+- Each check is a live call with a 3 second timeout. A failure or a slow
+  answer is `down`. A service that answers with a problem is `degraded`.
+  `unknown` means no check could run.
+- The results are kept for 30 seconds, so the page never hammers anything.
+- Extra services can be added in `api/apis.json`. They get a plain GET check.
+  The file is empty now because the four above are built in.
 
 ## HAC API
 
@@ -390,8 +408,8 @@ Stop-Service markoWin -Force
 - The GitHub list is a fixed set of two accounts in `api/github.mjs`. No
   parameter changes it.
 - Forks are hidden by design.
-- The status page can only show what `apis.json` says. It is not a monitor: it
-  checks when you open the page, then keeps the answer for 60 seconds.
+- The status page is not a monitor: it checks when you open the page, then
+  keeps the answer for 30 seconds.
 - No TLS in this process. Cloudflare terminates TLS and speaks plain HTTP to
   loopback.
 - The HAC API needs the HAC app's shared reader folder on this machine. That is

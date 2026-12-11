@@ -9,7 +9,7 @@ import { createHacApi } from "../api/hac.mjs";
 
 // The school reader lives in the HAC app repository. Set HAC_CORE_DIR to its
 // lib folder. Without it, this suite reports skipped tests, not failures.
-const CORE_DIR = process.env.HAC_CORE_DIR || join(process.cwd(), ".tmp", "hac", "lib");
+const CORE_DIR = process.env.HAC_CORE_DIR || "C:\\sites\\hac\\lib";
 const hasCore = existsSync(join(CORE_DIR, "service.mjs"));
 const t = hasCore ? test : test.skip;
 
