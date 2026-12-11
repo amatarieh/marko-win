@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSnapshot } from "../api/services.mjs";
+import { buildSnapshot } from "../shared/watch.mjs";
 
 // These tests use a fake http call. No test touches the network.
 // Each row has its own states: up, degraded (slow), down (error or no answer
 // in 3 s) and unknown (name or connection).
 
-const GITHUB_URL = "http://127.0.0.1:9022/v1/github/repos";
+const GITHUB_URL = "https://api.marko.win/v1/github/repos";
 const MARKO_URL = "https://marko.win/";
 
 function json(status, body) {

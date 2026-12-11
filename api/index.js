@@ -241,7 +241,7 @@
   function render(data) {
     var services = Array.isArray(data.services) ? data.services : [];
     var apis = services.filter(function (service) {
-      return typeof service.link === "string" && service.link.indexOf("https://api.marko.win/v1/") === 0;
+      return service.key === "github" || (typeof service.link === "string" && service.link.indexOf("https://api.marko.win") === 0);
     });
 
     if (!apis.length) {

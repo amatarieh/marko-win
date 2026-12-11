@@ -1,30 +1,20 @@
-// marko.win server. One Node process, two ports, three host names.
-// The Windows service markoWin runs this file. Do not run start.cmd while the
-// service is running: the ports are taken.
+// One service process per site. MARKO_ROLE selects the process:
 //
-//   8080  marko.win         site/portfolio.html  (+ GET /api/repos)
-//   9022  status.marko.win  status/status.html   (+ the same /v1 routes)
-//         api.marko.win     api/index.html       (+ /docs and every /v1 route)
+//   MARKO_ROLE=marko   port 8080  marko.win          site/portfolio.html
+//   MARKO_ROLE=api     port 9022  api.marko.win      api/index.html, /docs, /v1
+//   MARKO_ROLE=status  port 9025  status.marko.win   status/status.html, /v1/status
 //
-// The API port detects the host name. status.marko.win gets the status page,
-// api.marko.win gets the API index. The JSON API stays on both names because
-// the status page checks itself over loopback.
-//
-// Only the API port talks to GitHub (api/github.mjs). The site asks the API
-// over loopback, so there is one GitHub cache and one budget, not two.
-//
-// Every route is listed by hand. There is no file server, so no dotfile, no
-// .git, no README, no apis.json and no source file can be fetched.
-//
-// Request rules, in order: rate limit, Host, Origin, URL length, body, method.
+// Each service has its own Windows service, log, environment and restart
+// policy. The status process checks the public names, never another process's
+// memory. The tester process is separate in tester/server.mjs.
 
 import { createServer } from "node:http";
 import { appendFileSync, createReadStream, existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { authState, getGithubRepos } from "./api/github.mjs";
-import { getServiceDetail, getServices } from "./api/services.mjs";
+import { authState, getGithubRepos, githubInfo } from "./api/github.mjs";
+import { getServiceDetail, getServices } from "./shared/watch.mjs";
 import {
   MAX_URL_LENGTH,
   clientKey,
@@ -36,19 +26,30 @@ import {
   hostName,
   isLoopback,
   originAllowed,
-  peerAddress,
   readJsonCapped,
   securityHeaders,
 } from "./security.mjs";
 
 const ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const BIND = "127.0.0.1"; // the Cloudflare tunnel runs on this machine
-const SITE_PORT = 8080;
-const API_PORT = 9022;
+const ROLE = String(process.env.MARKO_ROLE || "marko").toLowerCase();
+const PORTS = { marko: 8080, api: 9022, status: 9025 };
+const HOSTS = { marko: "marko.win", api: "api.marko.win", status: "status.marko.win" };
+const PORT = Number(process.env.MARKO_PORT) || PORTS[ROLE];
+const EXPECTED_HOST = HOSTS[ROLE];
+
+if (!PORT || !EXPECTED_HOST) {
+  console.error("MARKO_ROLE must be marko, api or status.");
+  process.exit(1);
+}
 
 const MAX_REQUESTS_PER_SOCKET = 100;
 const MAX_SOCKETS_PER_PEER = 60;
 const IN_FLIGHT_PER_CLIENT = 4;
+const PROXY_TIMEOUT_MS = 4000;
+const MAX_PROXY_BYTES = 2 * 1024 * 1024;
+const SITE_CACHE_MS = 30 * 1000;
+const API_URL = "http://127.0.0.1:9022/v1/github/repos";
 
 let VERSION = "2.1.0";
 try {
@@ -57,14 +58,10 @@ try {
   // Keep the default version.
 }
 
-/* ---------- log ---------- */
+/* ---------- per service log ---------- */
 
-// The app keeps its own log and rotates it, because nssm's rotation makes a
-// stop hang: with AppRotateFiles 1 the service sat in "Stop Pending" and both
-// ports stayed down. nssm still gets crash text through AppStdout, in a second
-// file that only sees a fatal error.
-const LOG_FILE = join(ROOT, "service.log");
-const LOG_OLD = join(ROOT, "service-1.log");
+const LOG_FILE = process.env.MARKO_LOG || join(ROOT, `service-${ROLE}.log`);
+const LOG_OLD = `${LOG_FILE}.1`;
 const LOG_MAX_BYTES = 256 * 1024;
 
 function rotateLog() {
@@ -78,21 +75,15 @@ function rotateLog() {
   }
 }
 
-// One line, time stamped, no client address, no token. Ever.
 function log(message) {
   try {
-    appendFileSync(LOG_FILE, `${new Date().toISOString()} ${message}\n`);
+    appendFileSync(LOG_FILE, `${new Date().toISOString()} ${ROLE} ${message}\n`);
   } catch {
     // Nothing to do if the log cannot be written.
   }
 }
 
 rotateLog();
-
-const SITE_CACHE_MS = 30 * 1000;
-const PROXY_TIMEOUT_MS = 4000;
-const MAX_PROXY_BYTES = 2 * 1024 * 1024;
-const API_URL = `http://127.0.0.1:${API_PORT}/v1/github/repos`;
 
 /* ---------- fixed routes ---------- */
 
@@ -131,19 +122,14 @@ const API_FILES = new Map(
   ].map((entry) => [entry.route, entry]),
 );
 
+const FILES = ROLE === "marko" ? SITE_FILES : ROLE === "status" ? STATUS_FILES : API_FILES;
+
 /* ---------- limits ---------- */
 
-const siteLimiter = createLimiter({
-  burstLimit: 40,
+const limiter = createLimiter({
+  burstLimit: ROLE === "api" ? 20 : 40,
   burstWindowMs: 10 * 1000,
-  sustainedLimit: 240,
-  sustainedWindowMs: 60 * 1000,
-});
-
-const apiLimiter = createLimiter({
-  burstLimit: 20,
-  burstWindowMs: 10 * 1000,
-  sustainedLimit: 90,
+  sustainedLimit: ROLE === "api" ? 90 : 240,
   sustainedWindowMs: 60 * 1000,
 });
 
@@ -154,8 +140,7 @@ const githubLimiter = createLimiter({
   sustainedWindowMs: 60 * 1000,
 });
 
-const siteConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
-const apiConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
+const concurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
 
 /* ---------- helpers ---------- */
 
@@ -180,16 +165,12 @@ function sendJson(res, status, body, extra = {}, headOnly = false) {
 }
 
 function sendPlain(res, status, message, extra = {}) {
-  res.writeHead(status, {
-    ...baseHeaders({ "Content-Type": "text/plain; charset=utf-8", ...extra }),
-  });
+  res.writeHead(status, { ...baseHeaders({ "Content-Type": "text/plain; charset=utf-8", ...extra }) });
   res.end(message);
 }
 
 function sendPageError(res, status, message, extra = {}) {
-  res.writeHead(status, {
-    ...baseHeaders({ "Content-Type": "text/html; charset=utf-8", ...extra }),
-  });
+  res.writeHead(status, { ...baseHeaders({ "Content-Type": "text/html; charset=utf-8", ...extra }) });
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${status}</title></head><body><p>${message}</p></body></html>`);
 }
 
@@ -199,11 +180,6 @@ function sendNotFound(res, asJson) {
     return;
   }
   sendPageError(res, 404, "Not found.");
-}
-
-function sendRedirect(res, location, method) {
-  res.writeHead(302, baseHeaders({ Location: location, "Content-Type": "text/html; charset=utf-8" }));
-  res.end(method === "HEAD" ? undefined : `<!doctype html><meta http-equiv="refresh" content="0;url=${location}"><p>Moved to <a href="${location}">${location}</a>.</p>`);
 }
 
 function sendTooMany(res, retryAfter, asJson) {
@@ -220,53 +196,48 @@ function sendTooMany(res, retryAfter, asJson) {
   sendPageError(res, 429, `Too many requests. Try again in ${seconds} seconds.`, { "Retry-After": seconds });
 }
 
+function sendRedirect(res, location, method) {
+  res.writeHead(302, baseHeaders({ Location: location, "Content-Type": "text/html; charset=utf-8" }));
+  res.end(method === "HEAD" ? undefined : `<!doctype html><meta http-equiv="refresh" content="0;url=${location}"><p>Moved to <a href="${location}">${location}</a>.</p>`);
+}
+
+function expectedHost(req) {
+  const host = hostName(req);
+  return host === EXPECTED_HOST || host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+}
+
 // Every request walks through this before a route. Returns false when a
 // refusal was already sent.
 function guard(req, res, { asJson, method, route }) {
-  if (!hostAllowed(req)) {
-    if (asJson) {
-      sendJson(res, 421, { ok: false, error: { code: "bad_host", message: "This host is not served here." } });
-    } else {
-      sendPageError(res, 421, "This host is not served here.");
-    }
+  if (!hostAllowed(req) || !expectedHost(req)) {
+    if (asJson) sendJson(res, 421, { ok: false, error: { code: "bad_host", message: "This host is not served here." } });
+    else sendPageError(res, 421, "This host is not served here.");
     return false;
   }
 
   if (!originAllowed(req)) {
-    if (asJson) {
-      sendJson(res, 403, { ok: false, error: { code: "bad_origin", message: "This origin is not allowed." } });
-    } else {
-      sendPageError(res, 403, "This origin is not allowed.");
-    }
+    if (asJson) sendJson(res, 403, { ok: false, error: { code: "bad_origin", message: "This origin is not allowed." } });
+    else sendPageError(res, 403, "This origin is not allowed.");
     return false;
   }
 
   if (String(req.url || "").length > MAX_URL_LENGTH) {
-    if (asJson) {
-      sendJson(res, 414, { ok: false, error: { code: "uri_too_long", message: "The address is too long." } });
-    } else {
-      sendPageError(res, 414, "The address is too long.");
-    }
+    if (asJson) sendJson(res, 414, { ok: false, error: { code: "uri_too_long", message: "The address is too long." } });
+    else sendPageError(res, 414, "The address is too long.");
     return false;
   }
 
   if (hasRequestBody(req)) {
     const headers = { Connection: "close" };
-    if (asJson) {
-      sendJson(res, 413, { ok: false, error: { code: "body_not_allowed", message: "Request bodies are not accepted." } }, headers);
-    } else {
-      sendPageError(res, 413, "Request bodies are not accepted.", headers);
-    }
+    if (asJson) sendJson(res, 413, { ok: false, error: { code: "body_not_allowed", message: "Request bodies are not accepted." } }, headers);
+    else sendPageError(res, 413, "Request bodies are not accepted.", headers);
     return false;
   }
 
   if (method !== "GET" && method !== "HEAD") {
     const headers = { Allow: "GET, HEAD" };
-    if (asJson) {
-      sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "Only GET and HEAD are allowed." } }, headers);
-    } else {
-      sendPageError(res, 405, "Only GET and HEAD are allowed.", headers);
-    }
+    if (asJson) sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "Only GET and HEAD are allowed." } }, headers);
+    else sendPageError(res, 405, "Only GET and HEAD are allowed.", headers);
     return false;
   }
 
@@ -303,7 +274,7 @@ async function sendFile(res, entry, method, extra = {}) {
 
 /* ---------- site data: reads the API, never GitHub ---------- */
 
-let siteCache = null; // { at, payload }
+let siteCache = null;
 let siteInflight = null;
 
 async function askApi() {
@@ -359,31 +330,83 @@ async function siteRepos() {
   }
 }
 
-/* ---------- handlers ---------- */
+/* ---------- public detail helpers ---------- */
 
-function limiterFor(path) {
-  return path === "/v1/github/repos" ? githubLimiter : apiLimiter;
+function clockOf(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "–";
+  return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
+
+function uptimeText(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days > 0) return `${days} d ${hours} h`;
+  if (hours > 0) return `${hours} h ${minutes} m`;
+  if (minutes > 0) return `${minutes} m`;
+  return `${total} s`;
+}
+
+async function publicHealth(url) {
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: "application/json", "User-Agent": `marko.win-status/${VERSION}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
+    });
+    if (!response.ok) return {};
+    return await readJsonCapped(response, 64 * 1024);
+  } catch {
+    return {};
+  }
+}
+
+async function detailInfo(key) {
+  if (key === "github") {
+    if (ROLE === "api") {
+      const info = githubInfo();
+      return { accounts: info.accounts, rateLimitRemaining: info.rateLimitRemaining, lastFailure: info.lastFailure };
+    }
+    const health = await publicHealth("https://api.marko.win/v1/health");
+    return {
+      accounts: Array.isArray(health.accounts) ? health.accounts : [],
+      rateLimitRemaining: health.rateLimitRemaining,
+      lastFailure: health.lastFailure || null,
+    };
+  }
+  if (key === "markowin") {
+    const health = await publicHealth("https://marko.win/health");
+    return { uptime: health.ok ? uptimeText(health.uptime) : "–" };
+  }
+  return {};
+}
+
+/* ---------- handlers ---------- */
 
 function makeSiteHandler() {
   return (req, res) => {
     const key = clientKey(req);
-    const verdict = siteLimiter.check(key);
+    const verdict = limiter.check(key);
     if (!verdict.ok) {
       sendTooMany(res, verdict.retryAfter, false);
       return;
     }
-    if (!siteConcurrency.enter(key)) {
+    if (!concurrency.enter(key)) {
       sendTooMany(res, 2, false);
       return;
     }
-
-    res.once("close", () => siteConcurrency.leave(key));
+    res.once("close", () => concurrency.leave(key));
 
     const method = req.method || "GET";
     const path = pathOf(req.url);
-
     if (!guard(req, res, { asJson: false, method, route: path })) return;
+
+    if (path === "/health") {
+      sendJson(res, 200, { ok: true, service: "marko.win", status: "up", version: VERSION, uptime: Math.round(process.uptime()) });
+      return;
+    }
 
     if (path === "/api/repos") {
       siteRepos()
@@ -392,7 +415,7 @@ function makeSiteHandler() {
       return;
     }
 
-    const entry = path ? SITE_FILES.get(path) : null;
+    const entry = path ? FILES.get(path) : null;
     if (!entry) {
       sendNotFound(res, false);
       return;
@@ -405,40 +428,45 @@ function makeApiHandler() {
   return (req, res) => {
     const method = req.method || "GET";
     const path = pathOf(req.url);
-    const host = hostName(req);
-    const onStatusHost = host === "status.marko.win";
-    const files = onStatusHost ? STATUS_FILES : API_FILES;
-
     const isData = Boolean(path && path.startsWith("/v1/"));
     const cors = isData ? corsHeaders(req) : {};
 
     const key = clientKey(req);
-    const verdict = limiterFor(path).check(key);
+    const verdict = (path === "/v1/github/repos" ? githubLimiter : limiter).check(key);
     if (!verdict.ok) {
       sendTooMany(res, verdict.retryAfter, isData);
       return;
     }
-    if (!apiConcurrency.enter(key)) {
+    if (!concurrency.enter(key)) {
       sendTooMany(res, 2, isData);
       return;
     }
-
-    res.once("close", () => apiConcurrency.leave(key));
+    res.once("close", () => concurrency.leave(key));
 
     if (!guard(req, res, { asJson: isData, method, route: path })) return;
 
     if (path === "/status" || path === "/status/") {
-      sendRedirect(res, onStatusHost ? "/" : "https://status.marko.win", method);
+      sendRedirect(res, "https://status.marko.win", method);
       return;
     }
 
     if (path === "/v1/health") {
-      // token is a boolean. The value itself never leaves the process.
       const auth = authState();
+      const info = githubInfo();
       sendJson(
         res,
         200,
-        { ok: true, service: "api.marko.win", status: "up", version: VERSION, token: auth.token, tokenState: auth.tokenState },
+        {
+          ok: true,
+          service: "api.marko.win",
+          status: "up",
+          version: VERSION,
+          token: auth.token,
+          tokenState: auth.tokenState,
+          accounts: info.accounts,
+          rateLimitRemaining: info.rateLimitRemaining,
+          lastFailure: info.lastFailure,
+        },
         cors,
         method === "HEAD",
       );
@@ -447,17 +475,15 @@ function makeApiHandler() {
 
     if (path === "/v1/status") {
       getServices()
-        .then((data) => sendJson(res, 200, data, cors, method === "HEAD"))
-        .catch(() => {
-          log("api /v1/status: read failed");
-          sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
-        });
+        .then((data) => sendJson(res, data.ok ? 200 : 503, data, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
       return;
     }
 
     if (path && path.startsWith("/v1/services/")) {
-      const key = path.slice("/v1/services/".length);
-      getServiceDetail(key)
+      const serviceKey = path.slice("/v1/services/".length);
+      detailInfo(serviceKey)
+        .then((info) => getServiceDetail(serviceKey, info))
         .then((detail) => {
           if (!detail) {
             sendNotFound(res, true);
@@ -465,20 +491,14 @@ function makeApiHandler() {
           }
           sendJson(res, 200, { ok: true, service: detail }, cors, method === "HEAD");
         })
-        .catch(() => {
-          log("api /v1/services: read failed");
-          sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
-        });
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
       return;
     }
 
     if (path === "/v1/github/repos") {
       getGithubRepos()
         .then((data) => sendJson(res, data.ok ? 200 : 502, data, cors, method === "HEAD"))
-        .catch(() => {
-          log("api /v1/github/repos: read failed");
-          sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors);
-        });
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
       return;
     }
 
@@ -487,7 +507,69 @@ function makeApiHandler() {
       return;
     }
 
-    const entry = path ? files.get(path) : null;
+    const entry = path ? FILES.get(path) : null;
+    if (!entry) {
+      sendNotFound(res, false);
+      return;
+    }
+    sendFile(res, entry, method);
+  };
+}
+
+function makeStatusHandler() {
+  return (req, res) => {
+    const method = req.method || "GET";
+    const path = pathOf(req.url);
+    const isData = Boolean(path && path.startsWith("/v1/"));
+    const cors = isData ? corsHeaders(req) : {};
+
+    const key = clientKey(req);
+    const verdict = limiter.check(key);
+    if (!verdict.ok) {
+      sendTooMany(res, verdict.retryAfter, isData);
+      return;
+    }
+    if (!concurrency.enter(key)) {
+      sendTooMany(res, 2, isData);
+      return;
+    }
+    res.once("close", () => concurrency.leave(key));
+
+    if (!guard(req, res, { asJson: isData, method, route: path })) return;
+
+    if (path === "/v1/status") {
+      getServices()
+        .then((data) => sendJson(res, data.ok ? 200 : 503, data, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+      return;
+    }
+
+    if (path && path.startsWith("/v1/services/")) {
+      const serviceKey = path.slice("/v1/services/".length);
+      detailInfo(serviceKey)
+        .then((info) => getServiceDetail(serviceKey, info))
+        .then((detail) => {
+          if (!detail) {
+            sendNotFound(res, true);
+            return;
+          }
+          sendJson(res, 200, { ok: true, service: detail }, cors, method === "HEAD");
+        })
+        .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+      return;
+    }
+
+    if (path === "/health") {
+      sendJson(res, 200, { ok: true, service: "status.marko.win", status: "up", version: VERSION, uptime: Math.round(process.uptime()) });
+      return;
+    }
+
+    if (isData) {
+      sendNotFound(res, true);
+      return;
+    }
+
+    const entry = path ? FILES.get(path) : null;
     if (!entry) {
       sendNotFound(res, false);
       return;
@@ -498,7 +580,7 @@ function makeApiHandler() {
 
 /* ---------- start ---------- */
 
-const sockets = new Map(); // peer address -> open sockets
+const sockets = new Map();
 
 function trackSockets(server) {
   server.on("connection", (socket) => {
@@ -523,57 +605,42 @@ function isLoopbackPeer(peer) {
   return peer === "127.0.0.1" || peer === "::1" || String(peer).endsWith("127.0.0.1");
 }
 
-const servers = [];
+const handler = ROLE === "marko" ? makeSiteHandler() : ROLE === "api" ? makeApiHandler() : makeStatusHandler();
 
-for (const [port, handler, label] of [
-  [SITE_PORT, makeSiteHandler(), "site"],
-  [API_PORT, makeApiHandler(), "api"],
-]) {
-  const server = createServer((req, res) => {
-    try {
-      const socket = req.socket;
-      socket.requests = (socket.requests || 0) + 1;
-      if (socket.requests > MAX_REQUESTS_PER_SOCKET) res.setHeader("Connection", "close");
+const server = createServer((req, res) => {
+  try {
+    const socket = req.socket;
+    socket.requests = (socket.requests || 0) + 1;
+    if (socket.requests > MAX_REQUESTS_PER_SOCKET) res.setHeader("Connection", "close");
+    handler(req, res);
+  } catch {
+    log("request failed");
+    if (!res.headersSent) sendPlain(res, 500, "Server error");
+    else res.destroy();
+  }
+});
 
-      handler(req, res);
-    } catch {
-      log(`${label}: request failed`);
-      if (!res.headersSent) sendPlain(res, 500, "Server error");
-      else res.destroy();
-    }
-  });
+server.headersTimeout = 8000;
+server.requestTimeout = ROLE === "api" || ROLE === "status" ? 65000 : 10000;
+server.timeout = ROLE === "api" || ROLE === "status" ? 70000 : 15000;
+server.keepAliveTimeout = 5000;
+server.maxHeadersCount = 64;
+server.maxConnections = 200;
+server.on("clientError", (_error, socket) => {
+  try {
+    socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+  } catch {
+    socket.destroy();
+  }
+});
 
-  server.headersTimeout = 8000;
-  // The API routes get the longer limits. They do not change how the site
-  // routes answer.
-  server.requestTimeout = port === API_PORT ? 65000 : 10000;
-  server.timeout = port === API_PORT ? 70000 : 15000;
-  server.keepAliveTimeout = 5000;
-  server.maxHeadersCount = 64;
-  server.maxConnections = 200;
-  server.on("clientError", (_error, socket) => {
-    try {
-      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-    } catch {
-      socket.destroy();
-    }
-  });
+trackSockets(server);
 
-  trackSockets(server);
+server.on("error", (error) => {
+  log(`port ${PORT}: ${error.code === "EADDRINUSE" ? "already in use" : error.message}`);
+});
 
-  server.on("error", (error) => {
-    log(`Port ${port}: ${error.code === "EADDRINUSE" ? "already in use" : error.message}`);
-    console.error(`Port ${port}: ${error.code === "EADDRINUSE" ? "already in use" : error.message}`);
-  });
-
-  server.listen(port, BIND, () => {
-    log(`${label} listening on ${BIND}:${port}`);
-    console.log(`marko.win: http://${BIND}:${port}  ${label} (loopback only)`);
-  });
-
-  servers.push(server);
-}
-
-// A stop does not need a handler: Node ends the process on SIGINT and SIGTERM,
-// and the two listeners die with it. A handler here once left the service in
-// "Stop Pending", so there is none.
+server.listen(PORT, BIND, () => {
+  log(`listening on ${BIND}:${PORT}`);
+  console.log(`${ROLE}: http://${BIND}:${PORT} (loopback only)`);
+});

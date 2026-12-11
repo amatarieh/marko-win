@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { serviceDetailFrom } from "../api/services.mjs";
+import { serviceDetailFrom } from "../shared/watch.mjs";
 
 const checkedAt = new Date().toISOString();
 
@@ -62,9 +62,9 @@ test("a missing value is a dash and a missing key is null", () => {
 });
 
 test("marko.win detail shows its public url, port, process and uptime", () => {
-  const detail = serviceDetailFrom(snapshot(), "markowin");
+  const detail = serviceDetailFrom(snapshot(), "markowin", { uptime: "2 m" });
   assert.equal(valueOf(detail, "public url"), "https://marko.win/");
   assert.equal(valueOf(detail, "port"), "8080");
   assert.equal(valueOf(detail, "process"), "node, markoWin service");
-  assert.match(valueOf(detail, "uptime"), /^\d+ (s|m|h|d)/);
+  assert.equal(valueOf(detail, "uptime"), "2 m");
 });

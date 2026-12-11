@@ -33,6 +33,7 @@
   };
 
   var openRow = null;
+  var tickTimer = null;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -207,8 +208,29 @@
     });
 
     item.appendChild(button);
+    if (service.forced) {
+      var note = el("span", "forced-note", "forced by the test panel, " + service.forcedRemaining + " s left");
+      note.setAttribute("data-forced-until", String(service.forcedUntil));
+      item.appendChild(note);
+    }
     item.appendChild(panel);
     return item;
+  }
+
+  function startTicker() {
+    if (tickTimer) clearInterval(tickTimer);
+    tickTimer = setInterval(function () {
+      var notes = Array.prototype.slice.call(document.querySelectorAll("[data-forced-until]"));
+      if (!notes.length) return;
+      var now = Date.now();
+      var expired = false;
+      notes.forEach(function (note) {
+        var left = Math.max(0, Math.ceil((Number(note.getAttribute("data-forced-until")) - now) / 1000));
+        note.textContent = "forced by the test panel, " + left + " s left";
+        if (left <= 0) expired = true;
+      });
+      if (expired) load();
+    }, 1000);
   }
 
   function renderEmpty() {
@@ -269,6 +291,7 @@
     }
 
     window.OverlayTips.bind(root);
+    startTicker();
   }
 
   function load() {

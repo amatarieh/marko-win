@@ -14,16 +14,21 @@ const STRIKE_WINDOW_MS = 2 * 60 * 1000;
 
 export const MAX_URL_LENGTH = 1024;
 
-const ALLOWED_HOSTS = new Set(["marko.win", "status.marko.win", "api.marko.win", "localhost", "127.0.0.1"]);
+const ALLOWED_HOSTS = new Set(["marko.win", "status.marko.win", "api.marko.win", "tester.marko.win", "localhost", "127.0.0.1"]);
 
 const ALLOWED_ORIGINS = new Set([
   "https://marko.win",
   "https://status.marko.win",
   "https://api.marko.win",
+  "https://tester.marko.win",
   "http://localhost:8080",
   "http://localhost:9022",
+  "http://localhost:9025",
+  "http://localhost:9030",
   "http://127.0.0.1:8080",
   "http://127.0.0.1:9022",
+  "http://127.0.0.1:9025",
+  "http://127.0.0.1:9030",
 ]);
 
 const CORS_ORIGINS = new Set(["https://marko.win", "https://status.marko.win", "https://api.marko.win"]);
