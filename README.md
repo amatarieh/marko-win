@@ -57,7 +57,6 @@ Port 9022 (api.marko.win):
 | GET, HEAD | `/v1/health` | `200` service and token state |
 | GET, HEAD | `/v1/status` | `200` the checks from `apis.json` |
 | GET, HEAD | `/v1/github/repos` | `200` repository list, `502` when GitHub fails and no copy exists |
-| any method | `/v1/hac/...` | The HAC API. See the section below |
 | anything else | any path | `404` |
 
 Both ports refuse every other method with `405` and `Allow: GET, HEAD`, refuse
@@ -122,16 +121,15 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
 ```json
 {
   "ok": true,
-  "count": 5,
-  "summary": { "total": 5, "up": 5, "down": 0, "degraded": 0, "unknown": 0 },
+  "count": 4,
+  "summary": { "total": 4, "up": 4, "down": 0, "degraded": 0, "unknown": 0 },
   "services": [
     { "key": "github", "name": "GitHub API", "state": "up", "detail": "GitHub answered",
       "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." },
     { "key": "hacapp", "name": "HAC Viewer app", "state": "up", "detail": "Answered in 240 ms",
       "link": "https://hac.marko.win" },
-    { "key": "hacapi", "name": "HAC Viewer API", "state": "up", "detail": "Answered in 310 ms",
-      "link": "https://api.marko.win/v1/health",
-      "routes": [ { "method": "GET", "path": "/v1/hac/grades", "access": "session", "note": "..." } ] }
+    { "key": "hacapi", "name": "HAC Viewer API", "state": "down", "detail": "The HAC routes are gone (HTTP 404)",
+      "link": "https://api.marko.win/v1/health" }
   ],
   "checkedAt": "...",
   "cacheSeconds": 30,
@@ -147,7 +145,6 @@ Each URL has its own row and its own badge:
 | HAC Viewer app | `https://hac.marko.win` (health route) |
 | HAC Viewer API | `https://api.marko.win/v1/health`, then `/v1/hac/status` |
 | marko.win | `https://marko.win/` |
-| Cloudflare tunnel | `https://hac.marko.win/consent`, then `https://api.marko.win/v1/health`, both through the tunnel |
 
 - Each check is a live call with a 3 second timeout. A normal answer under
   2 seconds is `up`.
@@ -170,73 +167,9 @@ Each URL has its own row and its own badge:
 
 ## HAC API
 
-A small read-only API for one Home Access Center (HAC) account, served by this
-same service on this same port. It does not open a port and it does not change
-the marko.win routes. The school reader is the shared module of the HAC app
-(`HAC_CORE_DIR`, default `C:\sites\hac\lib`); `api/hac.mjs` is only the HTTP
-layer.
-
-| Method | Path | Answer |
-| --- | --- | --- |
-| GET, HEAD | `/v1/hac/status` | School reachable or not, last fetch, cache age. Public. |
-| GET, HEAD | `/v1/hac/session` | `{ signedIn, expiresAt }`. Public. |
-| POST | `/v1/hac/login` | JSON `{ username, password }`. Sets the session cookie. |
-| POST | `/v1/hac/logout` | Ends the session. |
-| GET, HEAD | `/v1/hac/grades` | Letter and percent per course, points and missing count. |
-| GET, HEAD | `/v1/hac/assignments?course=` | Assignments per course. Course id optional. |
-| GET, HEAD | `/v1/hac/attendance` | Attendance events. |
-| GET, HEAD | `/v1/hac/schedule` | Classes and teacher contact details. |
-| GET, HEAD | `/v1/hac/grades?quarter=` | Past marking period. The value comes from the school's own selector. |
-| GET, HEAD | `/v1/hac/gpa` | Cumulative, weighted and college GPA, each labelled. `null` when absent. |
-| GET, HEAD | `/v1/hac/reportcard` | Report card marks by course and term, or `offered: false`. |
-| GET, HEAD | `/v1/hac/ipr` | Interim progress reports, or `offered: false`. |
-| GET, HEAD | `/v1/hac/transcript` | Course history by year, or `offered: false`. |
-| GET, HEAD | `/v1/hac/rank` | Class rank and quartile, or `offered: false`. |
-| GET, HEAD | `/v1/hac/export.csv` | CSV of the cached view. `view` and `course` are optional. |
-| GET, HEAD | `/v1/hac/export.pdf` | PDF of the cached view. |
-
-Rules:
-
-- Every route except `status`, `session` and `login` needs the session cookie
-  `__Host-hac_api` (Secure, HttpOnly, SameSite=Lax, host only).
-- Sessions expire after 8 hours without use and a new session is made on every
-  login.
-- Login is limited per address and overall. Five failures lock that address for
-  15 minutes.
-- CORS allows exactly `https://hac.marko.win` and `http://127.0.0.1:8140`,
-  with credentials. There is no wildcard.
-- The body is JSON only, at most 4 KiB, valid UTF-8, with exactly the fields a
-  route lists. Unknown fields, control characters and oversized values are
-  refused before the school is asked.
-- The school reader only contacts `esp-has-1.psd202.org` over HTTPS. Another
-  host, a private address or a plain HTTP address is refused in code.
-- Answers carry `Content-Type: application/json; charset=utf-8`, `nosniff`,
-  HSTS, `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`.
-- Errors carry only a code and a plain message. No password, school cookie,
-  session token, stack trace or raw school page is ever returned.
-- Data is cached for 15 minutes per kind, and a manual refresh from the app is
-  limited to once every 10 minutes.
-
-Environment variables used by this API (all optional):
-
-| Name | Default | Use |
-| --- | --- | --- |
-| `HAC_CORE_DIR` | `C:\sites\hac\lib` | Folder with the shared school reader. |
-| `HAC_DATA_DIR` | `C:\ProgramData\HacViewerApi` | Encrypted account and cache for the API. |
-| `HAC_REQUIRE_CONSENT` | `0` | The API has no notice screen; the app keeps that gate. |
-
-Example:
-
-```bash
-curl -s https://api.marko.win/v1/hac/status
-curl -s -c jar.txt -H 'Content-Type: application/json' \
-  -d '{"username":"me","password":"secret"}' https://api.marko.win/v1/hac/login
-curl -s -b jar.txt https://api.marko.win/v1/hac/grades
-```
-
-The API requires the HAC app's `lib` folder to be present on this machine. If
-it is missing, the HAC routes answer `500` with a plain message and the
-marko.win routes keep working. Tests skip when the folder is absent.
+The HAC API was removed on 11 December 2026 with the HAC Viewer app.
+The two HAC rows stay on the status page as plain checks, so their state can
+be watched. No `/v1/hac/` route is served any more.
 
 ## `api/apis.json`
 

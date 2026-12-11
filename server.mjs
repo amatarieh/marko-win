@@ -19,7 +19,6 @@ import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { authState, getGithubRepos } from "./api/github.mjs";
-import { createHacApi } from "./api/hac.mjs";
 import { getServices } from "./api/services.mjs";
 import {
   MAX_URL_LENGTH,
@@ -139,14 +138,6 @@ const githubLimiter = createLimiter({
 
 const siteConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
 const apiConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
-
-// The HAC API lives on this same service and this same port. It has its own
-// session, its own cache and its own limits; the school code is the shared
-// module the HAC app already uses.
-const hacApi = createHacApi({
-  coreDir: process.env.HAC_CORE_DIR || "C:\\sites\\hac\\lib",
-  log,
-});
 
 /* ---------- helpers ---------- */
 
@@ -391,13 +382,6 @@ function makeApiHandler() {
   return (req, res) => {
     const method = req.method || "GET";
     const path = pathOf(req.url);
-
-    // HAC routes are handled before the marko rules: they accept POST and a
-    // small JSON body, and they set their own headers and CORS list.
-    if (path && path.startsWith("/v1/hac/")) {
-      hacApi(req, res);
-      return;
-    }
 
     const isData = Boolean(path && path.startsWith("/v1/"));
     const cors = isData ? corsHeaders() : {};

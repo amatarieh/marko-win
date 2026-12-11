@@ -150,6 +150,16 @@ test("api row: an unreadable school status is degraded", async () => {
   assert.equal(result.detail, "The school status was not readable");
 });
 
+test("api row: gone HAC routes are down", async () => {
+  const http = byUrl({
+    [HAC_API_HEALTH_URL]: () => json(200, { ok: true }),
+    [HAC_API_SCHOOL_URL]: () => json(404, { ok: false, error: { code: "not_found", message: "No route" } }),
+  });
+  const result = await checkHacApi(API, { http });
+  assert.equal(result.state, "down");
+  assert.equal(result.detail, "The HAC routes are gone (HTTP 404)");
+});
+
 test("api row: the school status that does not answer is degraded", async () => {
   const http = byUrl({
     [HAC_API_HEALTH_URL]: () => json(200, { ok: true }),
@@ -183,6 +193,36 @@ test("api row: a name that does not resolve is unknown", async () => {
 });
 
 /* ---------- the list itself ---------- */
+
+test("the page has four rows, no tunnel row, and the summary counts them", async () => {
+  const http = byUrl(
+    {
+      [HAC_APP_URL]: () => json(200, { ok: true }),
+      [HAC_API_HEALTH_URL]: () => json(200, { ok: true }),
+      [HAC_API_SCHOOL_URL]: () => json(200, { ok: true, data: { schoolReachable: true } }),
+    },
+    () => json(200, { ok: true })
+  );
+  const data = await buildSnapshot({ http });
+  assert.deepEqual(
+    data.services.map((row) => row.name),
+    ["GitHub API", "HAC Viewer app", "HAC Viewer API", "marko.win"]
+  );
+  assert.equal(data.services.some((row) => /tunnel/i.test(row.name)), false);
+  assert.equal(data.summary.total, 4);
+  assert.equal(
+    data.summary.up + data.summary.degraded + data.summary.down + data.summary.unknown,
+    4
+  );
+});
+
+test("the app detail says what happened, not the badge word or the account", async () => {
+  const result = await checkHacApp(APP, { http: async () => json(200, { ok: true, signedIn: true }) });
+  assert.match(result.detail, /^Answered in \d+ ms$/);
+  assert.doesNotMatch(result.detail, /\bup\b/i);
+  assert.doesNotMatch(result.detail, /sign|account|user/i);
+});
+
 
 test("the list has two separate HAC rows, each with its own state", async () => {
   const http = byUrl({

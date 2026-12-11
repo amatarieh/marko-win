@@ -28,39 +28,12 @@ const MAX_BYTES = 64 * 1024;
 const MAX_EXTRA = 20;
 const USER_AGENT = "api.marko.win/2.5 (+https://api.marko.win)";
 
-// The tunnel check asks two public names that both go through the tunnel. The
-// first is the HAC app, the second is this API. Two names, so one broken host
-// name does not hide a working tunnel.
-const TUNNEL_URLS = [
-  "https://hac.marko.win/consent",
-  "https://api.marko.win/v1/health",
-];
-
 // The app and the API are two URLs with two lives, so each has its own row and
 // its own badge. The app row checks the page service's health route. The API
 // row checks its health route and the public school status below it.
 const HAC_APP_URL = "https://hac.marko.win/healthz";
 const HAC_API_HEALTH_URL = "https://api.marko.win/v1/health";
 const HAC_API_SCHOOL_URL = "https://api.marko.win/v1/hac/status";
-
-// The routes of the HAC API. They are shown when its row is opened.
-const HAC_ROUTES = [
-  { method: "GET", path: "/v1/hac/status", access: "public", note: "School reachability, last fetch and cache age. No account data." },
-  { method: "GET", path: "/v1/hac/session", access: "public", note: "Signed in or not, and when the session ends. No personal data." },
-  { method: "POST", path: "/v1/hac/login", access: "public", note: "Signs in on the school's own page and sets an 8 hour cookie." },
-  { method: "POST", path: "/v1/hac/logout", access: "session", note: "Ends the session and clears the cookie." },
-  { method: "GET", path: "/v1/hac/grades", access: "session", note: "Letter and percent per course. Optional quarter value reads a past marking period." },
-  { method: "GET", path: "/v1/hac/assignments?course=", access: "session", note: "Assignments per course. The course id is optional." },
-  { method: "GET", path: "/v1/hac/attendance", access: "session", note: "Attendance events as the school lists them." },
-  { method: "GET", path: "/v1/hac/schedule", access: "session", note: "Classes, periods, rooms and teacher contact details." },
-  { method: "GET", path: "/v1/hac/gpa", access: "session", note: "Cumulative, weighted and college GPA, each labelled and null when absent." },
-  { method: "GET", path: "/v1/hac/reportcard", access: "session", note: "Report card marks per course and term, or offered: false." },
-  { method: "GET", path: "/v1/hac/ipr", access: "session", note: "Interim progress reports, or offered: false." },
-  { method: "GET", path: "/v1/hac/transcript", access: "session", note: "Course history by year, or offered: false." },
-  { method: "GET", path: "/v1/hac/rank", access: "session", note: "Class rank and quartile when the school lists them, or offered: false." },
-  { method: "GET", path: "/v1/hac/export.csv", access: "session", note: "CSV of the cached view. Optional view and course values." },
-  { method: "GET", path: "/v1/hac/export.pdf", access: "session", note: "PDF of the cached view. Optional view and course values." },
-];
 
 const FIXED = [
   {
@@ -77,7 +50,7 @@ const FIXED = [
     check: "hacapp",
     url: HAC_APP_URL,
     link: "https://hac.marko.win",
-    note: "The sign-in pages and dashboard for Home Access Center.",
+    note: "The app was removed. This row stays so its state can be watched.",
   },
   {
     key: "hacapi",
@@ -85,8 +58,7 @@ const FIXED = [
     check: "hacapi",
     url: HAC_API_HEALTH_URL,
     link: "https://api.marko.win/v1/health",
-    note: "The read only Home Access Center API. Open it for the routes.",
-    routes: HAC_ROUTES,
+    note: "The HAC routes were removed. This row stays so its state can be watched.",
   },
   {
     key: "markowin",
@@ -95,14 +67,6 @@ const FIXED = [
     url: "https://marko.win/",
     link: "https://marko.win/",
     note: "The public site on this machine.",
-  },
-  {
-    key: "tunnel",
-    name: "Cloudflare tunnel",
-    check: "tunnel",
-    url: TUNNEL_URLS[0],
-    link: "https://hac.marko.win/",
-    note: "The tunnel that carries hac.marko.win to this machine.",
   },
 ];
 
@@ -203,56 +167,9 @@ function failed(error, timeoutMs, url) {
   return { state: "unknown", detail: `${hostOf(url)}: ${error.reason}` };
 }
 
-// A 2xx or 3xx answer proves the tunnel carried the request to this machine.
+// A 2xx or 3xx answer counts as a working page.
 function goodStatus(status) {
   return status > 0 && status < 400;
-}
-
-export async function checkTunnel({ urls = TUNNEL_URLS, timeoutMs = TIMEOUT_MS, http = fetch } = {}) {
-  const started = Date.now();
-  let lastError = null;
-  let lastStatus = null;
-  let lastHost = hostOf(urls[0] || "");
-
-  for (const url of urls) {
-    const host = hostOf(url);
-    lastHost = host;
-    const result = await call(url, { timeoutMs, http });
-
-    if (result.response) {
-      const { status } = result.response;
-      drop(result.response);
-      if (goodStatus(status)) {
-        return { state: "up", detail: `Tunnel answered on ${host}`, ms: Date.now() - started };
-      }
-      lastStatus = status;
-      lastError = null;
-      continue;
-    }
-
-    if (result.kind === "timeout") {
-      return {
-        state: "down",
-        detail: `No answer in ${Math.round(timeoutMs / 1000)} s`,
-        ms: Date.now() - started,
-      };
-    }
-    lastError = result;
-  }
-
-  if (lastStatus !== null) {
-    return {
-      state: "down",
-      detail: `Tunnel answered with HTTP ${lastStatus}`,
-      ms: Date.now() - started,
-    };
-  }
-
-  return {
-    state: "unknown",
-    detail: `${lastHost}: ${(lastError && lastError.reason) || "Could not make the call"}`,
-    ms: Date.now() - started,
-  };
 }
 
 // GitHub route: 200 with ok true is up. A stale copy is degraded.
@@ -338,6 +255,12 @@ async function checkHacApi(service, options = {}) {
     drop(school.response);
     return { state: "degraded", detail: "The sign-in browser is missing", ms };
   }
+  if (school.response.status === 404 || school.response.status === 410) {
+    drop(school.response);
+    // The HAC routes are gone. That is a real failure of this API row, not a
+    // partly working answer.
+    return { state: "down", detail: `The HAC routes are gone (HTTP ${school.response.status})`, ms };
+  }
   if (!school.response.ok) {
     drop(school.response);
     return { state: "degraded", detail: `School status answered HTTP ${school.response.status}`, ms };
@@ -368,7 +291,6 @@ async function runCheck(service, options) {
   if (service.check === "github") return checkGithub(service, options);
   if (service.check === "hacapp") return checkHacApp(service, options);
   if (service.check === "hacapi") return checkHacApi(service, options);
-  if (service.check === "tunnel") return checkTunnel(options);
   return checkSimple(service, options);
 }
 
