@@ -124,9 +124,9 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
   "count": 2,
   "summary": { "total": 2, "up": 2, "down": 0, "degraded": 0, "unknown": 0 },
   "services": [
-    { "key": "github", "name": "GitHub API", "state": "up", "detail": "GitHub answered",
+    { "key": "github", "name": "GitHub API", "state": "up", "detail": "GitHub answered", "code": 200,
       "link": "https://api.marko.win/v1/github/repos", "note": "...", "checkedAt": "..." },
-    { "key": "markowin", "name": "marko.win", "state": "up", "detail": "HTTP 200",
+    { "key": "markowin", "name": "marko.win", "state": "up", "detail": "HTTP 200", "code": 200,
       "link": "https://marko.win/", "note": "...", "checkedAt": "..." }
   ],
   "checkedAt": "...",
@@ -141,6 +141,9 @@ Each URL has its own row and its own badge:
 | --- | --- |
 | GitHub API | `http://127.0.0.1:9022/v1/github/repos` |
 | marko.win | `https://marko.win/` |
+
+Each row also shows the HTTP reply code as a pill: green for 2xx, amber for 3xx,
+red for 4xx and 5xx, and grey with a dash when the check got no code.
 
 - Each check is a live call with a 3 second timeout. A normal answer under
   2 seconds is `up`.

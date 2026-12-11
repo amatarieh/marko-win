@@ -66,9 +66,26 @@
     return line;
   }
 
+  function codeClass(code) {
+    if (typeof code !== "number") return "none";
+    if (code >= 200 && code < 300) return "ok";
+    if (code >= 300 && code < 400) return "warn";
+    if (code >= 400) return "bad";
+    return "none";
+  }
+
+  function codePill(service) {
+    var has = typeof service.code === "number";
+    var node = el("span", "code-pill code-" + codeClass(service.code), has ? String(service.code) : "–");
+    node.title = has ? "HTTP " + service.code : "No HTTP code";
+    node.setAttribute("aria-label", has ? "HTTP " + service.code : "No HTTP code");
+    return node;
+  }
+
   function factsFor(service) {
     var facts = el("span", "row-facts");
     facts.appendChild(badge(stateOf(service.state)));
+    facts.appendChild(codePill(service));
     return facts;
   }
 
@@ -147,6 +164,7 @@
 
     var facts = el("span", "row-facts");
     facts.appendChild(badge(stateOf(service.state)));
+    facts.appendChild(codePill(service));
     if (service.link) facts.appendChild(openLink(service.link));
     main.appendChild(facts);
     item.appendChild(main);

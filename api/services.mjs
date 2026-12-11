@@ -140,8 +140,8 @@ function drop(response) {
 }
 
 function failed(error, timeoutMs, url) {
-  if (error.kind === "timeout") return { state: "down", detail: error.reason };
-  return { state: "unknown", detail: `${hostOf(url)}: ${error.reason}` };
+  if (error.kind === "timeout") return { state: "down", detail: error.reason, code: null };
+  return { state: "unknown", detail: `${hostOf(url)}: ${error.reason}`, code: null };
 }
 
 // A 2xx or 3xx answer counts as a working page.
@@ -157,18 +157,18 @@ async function checkGithub(service, options) {
   const { response, ms } = result;
   if (!response.ok) {
     drop(response);
-    return { state: "down", detail: `HTTP ${response.status}`, ms };
+    return { state: "down", detail: `HTTP ${response.status}`, ms, code: response.status };
   }
 
   const data = await readJson(response);
-  if (!data) return { state: "degraded", detail: "The answer was not readable", ms };
+  if (!data) return { state: "degraded", detail: "The answer was not readable", ms, code: response.status };
   if (data.ok === false) {
-    return { state: "down", detail: (data.error && data.error.message) || "GitHub refused the request", ms };
+    return { state: "down", detail: (data.error && data.error.message) || "GitHub refused the request", ms, code: response.status };
   }
   if (data.meta && data.meta.stale) {
-    return { state: "degraded", detail: "Showing the last good copy", ms };
+    return { state: "degraded", detail: "Showing the last good copy", ms, code: response.status };
   }
-  return { state: "up", detail: "GitHub answered", ms };
+  return { state: "up", detail: "GitHub answered", ms, code: response.status };
 }
 
 async function checkSimple(service, options) {
@@ -177,8 +177,8 @@ async function checkSimple(service, options) {
 
   const { response, ms } = result;
   drop(response);
-  if (goodStatus(response.status)) return { state: "up", detail: `HTTP ${response.status}`, ms };
-  return { state: "down", detail: `HTTP ${response.status}`, ms };
+  if (goodStatus(response.status)) return { state: "up", detail: `HTTP ${response.status}`, ms, code: response.status };
+  return { state: "down", detail: `HTTP ${response.status}`, ms, code: response.status };
 }
 
 async function runCheck(service, options) {
@@ -229,14 +229,14 @@ export async function buildSnapshot(options = {}) {
       };
 
       if (!service.url) {
-        return { ...base, state: "unknown", detail: "No URL to check" };
+        return { ...base, state: "unknown", detail: "No URL to check", code: null };
       }
 
       try {
         const result = await runCheck(service, options);
-        return { ...base, state: result.state, detail: result.detail, ms: result.ms };
+        return { ...base, state: result.state, detail: result.detail, ms: result.ms, code: result.code === undefined ? null : result.code };
       } catch {
-        return { ...base, state: "unknown", detail: "The check could not run" };
+        return { ...base, state: "unknown", detail: "The check could not run", code: null };
       }
     }),
   );

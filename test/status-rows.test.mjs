@@ -51,6 +51,8 @@ test("the page has two rows and the summary counts them", async () => {
   assert.equal(data.services.some((row) => /tunnel/i.test(row.name)), false);
   assert.equal(data.summary.total, 2);
   assert.equal(data.summary.up, 2);
+  assert.equal(data.services.find((row) => row.key === "github").code, 200);
+  assert.equal(data.services.find((row) => row.key === "markowin").code, 200);
   assert.equal(
     data.summary.up + data.summary.degraded + data.summary.down + data.summary.unknown,
     data.summary.total
@@ -67,8 +69,10 @@ test("an error answer is down and counted as down", async () => {
   const marko = data.services.find((row) => row.key === "markowin");
   assert.equal(github.state, "down");
   assert.equal(github.detail, "HTTP 500");
+  assert.equal(github.code, 500);
   assert.equal(marko.state, "up");
   assert.equal(marko.detail, "HTTP 200");
+  assert.equal(marko.code, 200);
   assert.equal(data.summary.total, 2);
   assert.equal(data.summary.up, 1);
   assert.equal(data.summary.down, 1);
@@ -83,6 +87,7 @@ test("a name that does not resolve is unknown, not down", async () => {
   const marko = data.services.find((row) => row.key === "markowin");
   assert.equal(marko.state, "unknown");
   assert.match(marko.detail, /The name did not resolve/);
+  assert.equal(marko.code, null);
   assert.equal(data.summary.unknown, 1);
   assert.equal(data.summary.down, 0);
 });
