@@ -19,6 +19,7 @@ import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { authState, getGithubRepos } from "./api/github.mjs";
+import { createHacApi } from "./api/hac.mjs";
 import { getServices } from "./api/services.mjs";
 import {
   MAX_URL_LENGTH,
@@ -138,6 +139,14 @@ const githubLimiter = createLimiter({
 
 const siteConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
 const apiConcurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
+
+// The HAC API lives on this same service and this same port. It has its own
+// session, its own cache and its own limits; the school code is the shared
+// module the HAC app already uses.
+const hacApi = createHacApi({
+  coreDir: process.env.HAC_CORE_DIR || "C:\\sites\\hac\\lib",
+  log,
+});
 
 /* ---------- helpers ---------- */
 
@@ -382,6 +391,14 @@ function makeApiHandler() {
   return (req, res) => {
     const method = req.method || "GET";
     const path = pathOf(req.url);
+
+    // HAC routes are handled before the marko rules: they accept POST and a
+    // small JSON body, and they set their own headers and CORS list.
+    if (path && path.startsWith("/v1/hac/")) {
+      hacApi(req, res);
+      return;
+    }
+
     const isData = Boolean(path && path.startsWith("/v1/"));
     const cors = isData ? corsHeaders() : {};
 
@@ -495,8 +512,10 @@ for (const [port, handler, label] of [
   });
 
   server.headersTimeout = 8000;
-  server.requestTimeout = 10000;
-  server.timeout = 15000;
+  // The HAC routes may wait for the school's pages. That is normal for them
+  // and does not change how the other routes answer.
+  server.requestTimeout = port === API_PORT ? 65000 : 10000;
+  server.timeout = port === API_PORT ? 70000 : 15000;
   server.keepAliveTimeout = 5000;
   server.maxHeadersCount = 64;
   server.maxConnections = 200;

@@ -365,6 +365,39 @@ a.row-name:focus-visible {
 
 /* ---------- empty, loading, error ---------- */
 
+/* API documentation block on api.marko.win. It only adds elements below the
+   service list, so the two pages keep their current look. */
+.docs {
+  margin-top: 28px;
+  padding: 16px var(--row-pad) 0;
+  border-top: 1px solid var(--line-strong);
+}
+
+.docs .empty-title {
+  margin-bottom: 4px;
+}
+
+.docs .empty-text {
+  margin-bottom: 8px;
+  max-width: 78ch;
+}
+
+.docs .rows {
+  margin: 4px 0 12px;
+}
+
+.docs .row-desc {
+  margin: 0;
+}
+
+.docs code {
+  font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  font-size: 0.92em;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 0 4px;
+}
+
 .empty {
   display: grid;
   gap: 3px;

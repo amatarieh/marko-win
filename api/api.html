@@ -31,6 +31,57 @@
       </div>
       <noscript><p class="notice">This list is built by a small script. Turn JavaScript on to see the status of the services.</p></noscript>
     </div>
+    <section class="docs" aria-labelledby="hac-title">
+      <h2 class="empty-title" id="hac-title">HAC API</h2>
+      <p class="empty-text">A personal, read-only view of one Home Access Center account, served from this same service on this same port. It is not a public proxy: every data route needs a session, and the school reader only ever contacts <code>esp-has-1.psd202.org</code>.</p>
+      <ul class="rows">
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/status</span><span class="owner">public</span></div>
+          <p class="row-desc">School reachability, last fetch time and cache age. No account data.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/session</span><span class="owner">public</span></div>
+          <p class="row-desc">Signed in or not, and when the session ends. No personal data.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">POST /v1/hac/login</span><span class="owner">public</span></div>
+          <p class="row-desc">JSON body with <code>username</code> and <code>password</code>. Signs in on the school's own page and sets an 8 hour session cookie.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">POST /v1/hac/logout</span><span class="owner">session</span></div>
+          <p class="row-desc">Ends the session and clears the cookie.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/grades</span><span class="owner">session</span></div>
+          <p class="row-desc">Per course: letter, percent, points and missing count.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/assignments?course=</span><span class="owner">session</span></div>
+          <p class="row-desc">Assignments per course, with category, score, points and the missing flag. The course id is optional.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/attendance</span><span class="owner">session</span></div>
+          <p class="row-desc">Attendance events as HAC lists them.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/schedule</span><span class="owner">session</span></div>
+          <p class="row-desc">Classes, periods, rooms and teacher contact details from HAC.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/gpa</span><span class="owner">session</span></div>
+          <p class="row-desc">Cumulative GPA when HAC publishes it.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/export.csv</span><span class="owner">session</span></div>
+          <p class="row-desc">CSV of the cached view. Optional <code>view</code> and <code>course</code> values.</p>
+        </li>
+        <li class="row">
+          <div class="row-main"><span class="row-name">GET /v1/hac/export.pdf</span><span class="owner">session</span></div>
+          <p class="row-desc">PDF of the cached view. Optional <code>view</code> and <code>course</code> values.</p>
+        </li>
+      </ul>
+      <p class="empty-text">CORS allows exactly two origins: <code>https://hac.marko.win</code> and <code>http://127.0.0.1:8140</code>. Login is limited per address and overall, and locks for 15 minutes after five failures. Data is cached for 15 minutes per kind. The API never returns a password, a school cookie, a session token or a raw school page.</p>
+    </section>
   </main>
 
   <footer class="foot">

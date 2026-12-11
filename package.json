@@ -1,6 +1,6 @@
 {
   "name": "marko-win",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": false,
   "description": "marko.win repositories page and the api.marko.win status and GitHub API.",
   "type": "module",
@@ -10,6 +10,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node --test"
   }
 }

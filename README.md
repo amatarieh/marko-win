@@ -57,6 +57,7 @@ Port 9022 (api.marko.win):
 | GET, HEAD | `/v1/health` | `200` service and token state |
 | GET, HEAD | `/v1/status` | `200` the checks from `apis.json` |
 | GET, HEAD | `/v1/github/repos` | `200` repository list, `502` when GitHub fails and no copy exists |
+| any method | `/v1/hac/...` | The HAC API. See the section below |
 | anything else | any path | `404` |
 
 Both ports refuse every other method with `405` and `Allow: GET, HEAD`, refuse
@@ -132,6 +133,71 @@ a request body with `413`, and refuse an unknown `Host` with `421`.
   "cached": false
 }
 ```
+
+## HAC API
+
+A small read-only API for one Home Access Center (HAC) account, served by this
+same service on this same port. It does not open a port and it does not change
+the marko.win routes. The school reader is the shared module of the HAC app
+(`HAC_CORE_DIR`, default `C:\sites\hac\lib`); `api/hac.mjs` is only the HTTP
+layer.
+
+| Method | Path | Answer |
+| --- | --- | --- |
+| GET, HEAD | `/v1/hac/status` | School reachable or not, last fetch, cache age. Public. |
+| GET, HEAD | `/v1/hac/session` | `{ signedIn, expiresAt }`. Public. |
+| POST | `/v1/hac/login` | JSON `{ username, password }`. Sets the session cookie. |
+| POST | `/v1/hac/logout` | Ends the session. |
+| GET, HEAD | `/v1/hac/grades` | Letter and percent per course, points and missing count. |
+| GET, HEAD | `/v1/hac/assignments?course=` | Assignments per course. Course id optional. |
+| GET, HEAD | `/v1/hac/attendance` | Attendance events. |
+| GET, HEAD | `/v1/hac/schedule` | Classes and teacher contact details. |
+| GET, HEAD | `/v1/hac/gpa` | Cumulative GPA, or `null`. |
+| GET, HEAD | `/v1/hac/export.csv` | CSV of the cached view. `view` and `course` are optional. |
+| GET, HEAD | `/v1/hac/export.pdf` | PDF of the cached view. |
+
+Rules:
+
+- Every route except `status`, `session` and `login` needs the session cookie
+  `__Host-hac_api` (Secure, HttpOnly, SameSite=Lax, host only).
+- Sessions expire after 8 hours without use and a new session is made on every
+  login.
+- Login is limited per address and overall. Five failures lock that address for
+  15 minutes.
+- CORS allows exactly `https://hac.marko.win` and `http://127.0.0.1:8140`,
+  with credentials. There is no wildcard.
+- The body is JSON only, at most 4 KiB, valid UTF-8, with exactly the fields a
+  route lists. Unknown fields, control characters and oversized values are
+  refused before the school is asked.
+- The school reader only contacts `esp-has-1.psd202.org` over HTTPS. Another
+  host, a private address or a plain HTTP address is refused in code.
+- Answers carry `Content-Type: application/json; charset=utf-8`, `nosniff`,
+  HSTS, `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`.
+- Errors carry only a code and a plain message. No password, school cookie,
+  session token, stack trace or raw school page is ever returned.
+- Data is cached for 15 minutes per kind, and a manual refresh from the app is
+  limited to once every 10 minutes.
+
+Environment variables used by this API (all optional):
+
+| Name | Default | Use |
+| --- | --- | --- |
+| `HAC_CORE_DIR` | `C:\sites\hac\lib` | Folder with the shared school reader. |
+| `HAC_DATA_DIR` | `C:\ProgramData\HacViewerApi` | Encrypted account and cache for the API. |
+| `HAC_REQUIRE_CONSENT` | `0` | The API has no notice screen; the app keeps that gate. |
+
+Example:
+
+```bash
+curl -s https://api.marko.win/v1/hac/status
+curl -s -c jar.txt -H 'Content-Type: application/json' \
+  -d '{"username":"me","password":"secret"}' https://api.marko.win/v1/hac/login
+curl -s -b jar.txt https://api.marko.win/v1/hac/grades
+```
+
+The API requires the HAC app's `lib` folder to be present on this machine. If
+it is missing, the HAC routes answer `500` with a plain message and the
+marko.win routes keep working. Tests skip when the folder is absent.
 
 ## `api/apis.json`
 
@@ -328,9 +394,20 @@ Stop-Service markoWin -Force
   checks when you open the page, then keeps the answer for 60 seconds.
 - No TLS in this process. Cloudflare terminates TLS and speaks plain HTTP to
   loopback.
-- No tests. The checks in this repository are the route checks in the README
-  and the secret audit.
+- The HAC API needs the HAC app's shared reader folder on this machine. That is
+  a second repository; this one does not contain the school selectors.
 - One Windows service, one machine. There is no second copy and no backup job.
+
+## Tests
+
+```bash
+npm test
+```
+
+The HAC API tests start the router on a random loopback port and check the auth
+gate, the input checks, the CORS list, the host check, the 404 and the security
+headers. They read the shared reader from `HAC_CORE_DIR` and skip that suite if
+it is not present.
 
 ## License
 
