@@ -31,7 +31,7 @@
   <main>
     <article class="docs">
       <h1 class="docs-title">api docs</h1>
-      <p class="docs-lede">the apis on this machine, their base url and every route they serve. every route takes GET or HEAD.</p>
+      <p class="docs-lede">the apis on this machine, their base url and every route they serve. every route takes GET or HEAD, except the alerts test route, which takes POST.</p>
 
       <section class="docs-section">
         <h2 class="docs-h2">base url</h2>
@@ -51,14 +51,36 @@
       </section>
 
       <section class="docs-section">
+        <h2 class="docs-h2">marko.win</h2>
+        <p class="docs-p">the public repositories site on this machine.</p>
+        <ul class="docs-routes">
+          <li class="docs-route"><code>GET /</code><span>the repositories page</span></li>
+          <li class="docs-route"><code>GET /health</code><span>the service name, version and uptime</span></li>
+          <li class="docs-route"><code>GET /api/repos</code><span>the repository data the page reads</span></li>
+        </ul>
+      </section>
+
+      <section class="docs-section">
+        <h2 class="docs-h2">alerts</h2>
+        <p class="docs-p">server and service alerts, with push, discord and webhook channels. channel secrets are masked in every answer.</p>
+        <ul class="docs-routes">
+          <li class="docs-route"><code>GET /v1/alerts</code><span>the alerts service summary: state, port, uptime and latest event</span></li>
+          <li class="docs-route"><code>GET /v1/alerts/channels</code><span>the channel list, with every url and header value masked</span></li>
+          <li class="docs-route"><code>GET /v1/alerts/events</code><span>the recent events, newest first; add <code>?limit=20</code> for 1 to 200</span></li>
+          <li class="docs-route"><code>POST /v1/alerts/test</code><span>send a test event to every enabled channel, or to one channel with <code>{"channel":"push"}</code></span></li>
+        </ul>
+        <p class="docs-p">the test route accepts an empty body or one optional channel: push, discord or webhook. it sends only to enabled channels.</p>
+      </section>
+
+      <section class="docs-section">
         <h2 class="docs-h2">auth and limits</h2>
         <p class="docs-p">no key is needed. the github token is read from the machine environment and is never in a response. without a token github allows 60 requests an hour; with a read only token it allows 5000.</p>
-        <p class="docs-p">the api answers data routes from https://marko.win, https://status.marko.win and https://api.marko.win. every route takes GET or HEAD and refuses a request body.</p>
+        <p class="docs-p">the api answers data routes from https://marko.win, https://status.marko.win and https://api.marko.win. every route takes GET or HEAD and refuses a request body, except the alerts test route, which takes POST and a small JSON body.</p>
       </section>
 
       <section class="docs-section">
         <h2 class="docs-h2">status</h2>
-        <p class="docs-p"><a href="https://status.marko.win">status.marko.win</a> checks github api and marko.win live, and opens one detail panel at a time.</p>
+        <p class="docs-p"><a href="https://status.marko.win">status.marko.win</a> checks github api, marko.win and alerts live, and opens one detail panel at a time.</p>
       </section>
     </article>
   </main>

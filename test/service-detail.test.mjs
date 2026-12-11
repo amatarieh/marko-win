@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { serviceDetailFrom } from "../shared/watch.mjs";
+import { serviceDetailFrom, WATCHED } from "../shared/watch.mjs";
 
 const checkedAt = new Date().toISOString();
 
@@ -24,6 +24,15 @@ function snapshot() {
         ms: 12,
         checkedAt,
         link: "https://marko.win/",
+      },
+      {
+        key: "alerts",
+        name: "alerts",
+        state: "up",
+        code: 200,
+        ms: 18,
+        checkedAt,
+        link: "https://alerts.marko.win/",
       },
     ],
   };
@@ -67,4 +76,24 @@ test("marko.win detail shows its public url, port, process and uptime", () => {
   assert.equal(valueOf(detail, "port"), "8080");
   assert.equal(valueOf(detail, "process"), "node, markoWin service");
   assert.equal(valueOf(detail, "uptime"), "2 m");
+});
+
+test("alerts detail shows its public link, port, uptime, latest event and routes", () => {
+  const detail = serviceDetailFrom(snapshot(), "alerts", {
+    uptime: "1 h 2 m",
+    latestEvent: { kind: "service_up", service: "github api", time: "2026-12-11 21:19:00Z" },
+  });
+  assert.equal(valueOf(detail, "public url"), "https://alerts.marko.win/");
+  assert.equal(detail.fields.find((field) => field.label === "public url").href, "https://alerts.marko.win/");
+  assert.equal(valueOf(detail, "port"), "9035");
+  assert.equal(valueOf(detail, "process"), "node, markoAlerts service");
+  assert.equal(valueOf(detail, "uptime"), "1 h 2 m");
+  assert.match(valueOf(detail, "latest event"), /service up/);
+  assert.equal(detail.fields.filter((field) => field.label === "route").length, 4);
+  assert.equal(detail.fields.find((field) => field.label === "route" && field.value === "/v1/alerts/test").method, "POST");
+});
+
+test("the watched list includes alerts beside github and marko.win", () => {
+  assert.deepEqual(WATCHED.map((service) => service.key), ["github", "markowin", "alerts"]);
+  assert.equal(WATCHED.find((service) => service.key === "alerts").url, "https://alerts.marko.win/");
 });

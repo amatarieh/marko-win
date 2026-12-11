@@ -30,6 +30,7 @@
     port: "the local port this site listens on",
     process: "the windows service behind this site",
     uptime: "how long this node process has run",
+    "latest event": "the most recent alert event",
   };
 
   var openRow = null;
@@ -118,7 +119,17 @@
     (detail.fields || []).forEach(function (field) {
       var label = lower(field.label);
       list.appendChild(withTip(el("dt", null, label), LABEL_TIPS[label] || "a detail about this service"));
-      list.appendChild(el("dd", null, lower(field.value)));
+      var dd = el("dd");
+      if (field.href) {
+        var link = el("a", null, lower(field.value));
+        link.href = field.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        dd.appendChild(link);
+      } else {
+        dd.textContent = lower(field.value);
+      }
+      list.appendChild(dd);
     });
     panel.appendChild(list);
   }

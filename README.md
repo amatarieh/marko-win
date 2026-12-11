@@ -71,7 +71,7 @@ state immediately after expiry.
 | --- | --- | --- |
 | GET, HEAD | `/` | Status page |
 | GET, HEAD | `/health` | `200` uptime JSON |
-| GET, HEAD | `/v1/status` | The two public checks, with any live override applied |
+| GET, HEAD | `/v1/status` | The three public checks, with any live override applied |
 | GET, HEAD | `/v1/services/<key>` | Detail for one row |
 
 Both sites return `405` for other methods, `413` for a request body, `421` for
@@ -92,7 +92,7 @@ an unknown `Host` and `403` for an unknown `Origin`.
   in memory, so a restart signs everyone out.
 - The tester has its own strict CSP, `form-action 'self'`, no framing, and no
   inline script.
-- The panel lists `github api` and `marko.win`. For each row: `up`, `degraded`,
+- The panel lists `github api`, `marko.win` and `alerts`. For each row: `up`, `degraded`,
   `down`, `unknown`, a seconds field and `stop`. A live line shows the service,
   the forced state and the seconds left.
 - The panel never changes GitHub data, a service, the tunnel or DNS. It only
@@ -124,10 +124,10 @@ chat.
 
 ## Alerts
 
-`alerts.marko.win` is the fifth service, on port 9035. It watches the same live
-checks as the status page (`github api` and `marko.win`), the API, status,
-tester and alerts health routes, the System event log for power changes, the
-listening process on each service port, and free disk, memory and sustained CPU.
+`alerts.marko.win` is the fifth service, on port 9035. It watches `github api`
+and `marko.win`, the API, status, tester and alerts health routes, the System
+event log for power changes, the listening process on each service port, and
+free disk, memory and sustained CPU.
 
 - Power events are read with the built-in Windows PowerShell `Get-WinEvent`:
   kernel power loss, dirty and unexpected shutdown, planned restart and
@@ -140,9 +140,11 @@ listening process on each service port, and free disk, memory and sustained CPU.
   its own switch and event-kind list. One failed channel does not stop another.
 - The last 200 events stay in the data folder, newest first, with the channels
   that received each one.
-- The login hash is the same salted `scrypt` hash as the tester, copied to the
-  alerts data folder. The VAPID private key, webhook URLs, header value and
-  history stay outside the repository. Saved URLs are shown masked.
+- The six digit PIN is stored as the same salted `scrypt` hash as the tester,
+  copied to the alerts data folder. Five wrong tries are refused; the sixth
+  locks that address for 15 minutes. The VAPID private key, webhook URLs,
+  header value and history stay outside the repository. Saved URLs are shown
+  masked.
 - The page uses the shared stylesheet and is full width on a desktop and one
   column on a phone. The browser subscribes from the push card; the service
   worker shows the notification when the page is closed.

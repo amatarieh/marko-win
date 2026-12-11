@@ -22,6 +22,12 @@
     account: "the accounts this api reads",
     "rate limit left": "the github requests left in this hour",
     status: "the live status page for every service",
+    "public url": "the public address of this service",
+    port: "the local port this service listens on",
+    process: "the windows service behind this site",
+    uptime: "how long this node process has run",
+    "latest event": "the most recent alert event",
+    route: "a route this api serves",
   };
 
   var openRow = null;
@@ -98,16 +104,27 @@
     }
 
     var list = el("dl", "detail-list");
-    var base = valueOf("base url");
-    field("base url", base === "–" ? base : detailLink(base, base), LABEL_TIPS["base url"]).forEach(function (node) {
-      list.appendChild(node);
-    });
-    field("account", valueOf("account"), LABEL_TIPS.account).forEach(function (node) {
-      list.appendChild(node);
-    });
-    field("rate limit left", valueOf("rate limit left"), LABEL_TIPS["rate limit left"]).forEach(function (node) {
-      list.appendChild(node);
-    });
+    if (detail.key === "github") {
+      var base = valueOf("base url");
+      field("base url", base === "–" ? base : detailLink(base, base), LABEL_TIPS["base url"]).forEach(function (node) {
+        list.appendChild(node);
+      });
+      field("account", valueOf("account"), LABEL_TIPS.account).forEach(function (node) {
+        list.appendChild(node);
+      });
+      field("rate limit left", valueOf("rate limit left"), LABEL_TIPS["rate limit left"]).forEach(function (node) {
+        list.appendChild(node);
+      });
+    } else {
+      fields.forEach(function (item) {
+        var label = lower(item.label);
+        if (label === "route" || label === "answer" || label === "last checked") return;
+        var value = String(item.value);
+        field(label, item.href ? detailLink(item.href, value) : value, LABEL_TIPS[label]).forEach(function (node) {
+          list.appendChild(node);
+        });
+      });
+    }
     field("status", detailLink("https://status.marko.win", "status.marko.win"), LABEL_TIPS.status).forEach(function (node) {
       list.appendChild(node);
     });
@@ -121,7 +138,7 @@
     var routeList = el("ul", "api-routes");
     routes.forEach(function (item) {
       var line = el("li", "api-route-line");
-      line.appendChild(el("span", "route-method", "GET"));
+      line.appendChild(el("span", "route-method", item.method || "GET"));
       line.appendChild(el("code", "api-route-path", lower(item.value)));
       routeList.appendChild(line);
     });
@@ -241,7 +258,7 @@
   function render(data) {
     var services = Array.isArray(data.services) ? data.services : [];
     var apis = services.filter(function (service) {
-      return service.key === "github" || (typeof service.link === "string" && service.link.indexOf("https://api.marko.win") === 0);
+      return service.key === "github" || service.key === "markowin" || service.key === "alerts";
     });
 
     if (!apis.length) {

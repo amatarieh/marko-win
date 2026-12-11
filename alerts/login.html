@@ -14,7 +14,7 @@
 <link rel="preload" href="/assets/figtree-latin.woff2?v=20261211-8" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site.css?v=20261212-7">
 <script src="/overlay.js?v=20261212-1" defer></script>
-<script src="/login.js?v=20261212-1" defer></script>
+<script src="/login.js?v=20261212-3" defer></script>
 </head>
 <body>
 <div class="wrap">
@@ -33,12 +33,12 @@
     <section class="auth">
       <p class="auth-kicker">alerts</p>
       <h1 class="auth-title">sign in</h1>
-      <p class="auth-text">one password opens the channel settings, the thresholds and the event history.</p>
+      <p class="auth-text">one six digit pin opens the channel settings, the thresholds and the event history.</p>
       <p class="notice notice-error" id="login-error" role="alert" hidden></p>
       <!--ERROR-->
       <form class="auth-form" id="login-form" method="post" action="/login">
-        <label class="field-label" for="password">password</label>
-        <input class="field-input" id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+        <label class="field-label" for="pin">pin</label>
+        <input class="field-input" id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" enterkeyhint="done" required autofocus>
         <button class="button" type="submit">sign in</button>
       </form>
     </section>

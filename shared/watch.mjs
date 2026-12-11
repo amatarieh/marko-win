@@ -23,6 +23,14 @@ export const WATCHED = [
     link: "https://marko.win/",
     note: "the public repositories site on this machine.",
   },
+  {
+    key: "alerts",
+    name: "alerts",
+    check: "http",
+    url: "https://alerts.marko.win/",
+    link: "https://alerts.marko.win/",
+    note: "server and service alerts, with push, discord and webhook channels.",
+  },
 ];
 
 export const DATA_DIR = process.env.MARKO_DATA_DIR || join(process.cwd(), "data");
@@ -269,6 +277,14 @@ function clockOf(iso) {
   return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
+function latestEventText(event) {
+  if (!event || typeof event !== "object") return "–";
+  const kind = String(event.kind || "event").replace(/_/g, " ");
+  const service = event.service ? ` · ${event.service}` : "";
+  const time = typeof event.time === "string" ? ` · ${event.time.replace("T", " ").slice(0, 16)}` : "";
+  return `${kind}${service}${time}`;
+}
+
 // The detail panel is filled by the page process. The status process reads
 // public health from each service; it never imports their memory.
 export function serviceDetailFrom(snapshotData, key, info = {}) {
@@ -295,10 +311,25 @@ export function serviceDetailFrom(snapshotData, key, info = {}) {
   }
 
   if (key === "markowin") {
-    fields.push({ label: "public url", value: "https://marko.win/" });
+    fields.push({ label: "public url", value: "https://marko.win/", href: "https://marko.win/" });
     fields.push({ label: "port", value: "8080" });
     fields.push({ label: "process", value: "node, markoWin service" });
     fields.push({ label: "uptime", value: typeof info.uptime === "string" ? info.uptime : "–" });
+    fields.push({ label: "route", value: "/" });
+    fields.push({ label: "route", value: "/health" });
+    fields.push({ label: "route", value: "/api/repos" });
+  }
+
+  if (key === "alerts") {
+    fields.push({ label: "public url", value: "https://alerts.marko.win/", href: "https://alerts.marko.win/" });
+    fields.push({ label: "port", value: "9035" });
+    fields.push({ label: "process", value: "node, markoAlerts service" });
+    fields.push({ label: "uptime", value: typeof info.uptime === "string" ? info.uptime : "–" });
+    fields.push({ label: "latest event", value: latestEventText(info.latestEvent) });
+    fields.push({ label: "route", value: "/v1/alerts" });
+    fields.push({ label: "route", value: "/v1/alerts/channels" });
+    fields.push({ label: "route", value: "/v1/alerts/events" });
+    fields.push({ label: "route", value: "/v1/alerts/test", method: "POST" });
   }
 
   return {

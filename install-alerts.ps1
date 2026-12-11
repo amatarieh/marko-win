@@ -1,8 +1,8 @@
 # Installs only the fifth service, markoAlerts. The four existing services and
 # their ports are left alone. Run as Administrator.
 #
-# The login hash is copied from the tester data folder; the password is not in
-# this script or in the repository. VAPID keys and channel secrets are created
+# The PIN hash is copied from the tester data folder; the PIN is not in this
+# script or in the repository. VAPID keys and channel secrets are created
 # by the service on first run in the alerts data folder.
 
 $ErrorActionPreference = 'Stop'

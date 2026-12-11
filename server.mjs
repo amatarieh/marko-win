@@ -50,6 +50,10 @@ const PROXY_TIMEOUT_MS = 4000;
 const MAX_PROXY_BYTES = 2 * 1024 * 1024;
 const SITE_CACHE_MS = 30 * 1000;
 const API_URL = "http://127.0.0.1:9022/v1/github/repos";
+const ALERTS_URL = "http://127.0.0.1:9035";
+const ALERTS_DATA = process.env.MARKO_ALERTS_DATA || (process.platform === "win32" ? "C:\\ProgramData\\marko-win\\alerts" : join(ROOT, "alerts", "data"));
+const ALERTS_INTERNAL_FILE = join(ALERTS_DATA, "internal.json");
+const MAX_API_BODY = 4096;
 
 let VERSION = "2.1.0";
 try {
@@ -140,6 +144,13 @@ const githubLimiter = createLimiter({
   sustainedWindowMs: 60 * 1000,
 });
 
+const alertsLimiter = createLimiter({
+  burstLimit: 6,
+  burstWindowMs: 10 * 1000,
+  sustainedLimit: 20,
+  sustainedWindowMs: 60 * 1000,
+});
+
 const concurrency = createConcurrencyGate(IN_FLIGHT_PER_CLIENT);
 
 /* ---------- helpers ---------- */
@@ -208,7 +219,7 @@ function expectedHost(req) {
 
 // Every request walks through this before a route. Returns false when a
 // refusal was already sent.
-function guard(req, res, { asJson, method, route }) {
+function guard(req, res, { asJson, method, route, allowPost = false, allowBody = false }) {
   if (!hostAllowed(req) || !expectedHost(req)) {
     if (asJson) sendJson(res, 421, { ok: false, error: { code: "bad_host", message: "This host is not served here." } });
     else sendPageError(res, 421, "This host is not served here.");
@@ -227,21 +238,41 @@ function guard(req, res, { asJson, method, route }) {
     return false;
   }
 
-  if (hasRequestBody(req)) {
+  if (hasRequestBody(req) && !allowBody) {
     const headers = { Connection: "close" };
     if (asJson) sendJson(res, 413, { ok: false, error: { code: "body_not_allowed", message: "Request bodies are not accepted." } }, headers);
     else sendPageError(res, 413, "Request bodies are not accepted.", headers);
     return false;
   }
 
-  if (method !== "GET" && method !== "HEAD") {
-    const headers = { Allow: "GET, HEAD" };
-    if (asJson) sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "Only GET and HEAD are allowed." } }, headers);
-    else sendPageError(res, 405, "Only GET and HEAD are allowed.", headers);
+  const methodAllowed = method === "GET" || method === "HEAD" || (allowPost && method === "POST");
+  if (!methodAllowed) {
+    const headers = { Allow: allowPost ? "GET, HEAD, POST" : "GET, HEAD" };
+    const message = allowPost ? "Only GET, HEAD and POST are allowed." : "Only GET and HEAD are allowed.";
+    if (asJson) sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message } }, headers);
+    else sendPageError(res, 405, message, headers);
     return false;
   }
 
   return true;
+}
+
+function readBody(req, maxBytes) {
+  return new Promise((resolveBody, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error("too_large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
 }
 
 async function sendFile(res, entry, method, extra = {}) {
@@ -363,6 +394,30 @@ async function publicHealth(url) {
   }
 }
 
+async function alertsFetch(path, options = {}) {
+  const response = await fetch(ALERTS_URL + path, {
+    ...options,
+    headers: {
+      Accept: "application/json",
+      "User-Agent": `marko.win-api/${VERSION}`,
+      ...(options.headers || {}),
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
+  });
+  const body = await readJsonCapped(response, 256 * 1024);
+  return { status: response.status, body };
+}
+
+function readInternalToken() {
+  try {
+    const data = JSON.parse(readFileSync(ALERTS_INTERNAL_FILE, "utf8"));
+    return data && typeof data.token === "string" ? data.token : "";
+  } catch {
+    return "";
+  }
+}
+
 async function detailInfo(key) {
   if (key === "github") {
     if (ROLE === "api") {
@@ -379,6 +434,18 @@ async function detailInfo(key) {
   if (key === "markowin") {
     const health = await publicHealth("https://marko.win/health");
     return { uptime: health.ok ? uptimeText(health.uptime) : "–" };
+  }
+  if (key === "alerts") {
+    try {
+      const { body } = await alertsFetch("/api/public/summary");
+      const service = body && body.ok && body.service ? body.service : null;
+      return {
+        uptime: service ? uptimeText(service.uptime) : "–",
+        latestEvent: service ? service.latestEvent || null : null,
+      };
+    } catch {
+      return { uptime: "–", latestEvent: null };
+    }
   }
   return {};
 }
@@ -429,10 +496,12 @@ function makeApiHandler() {
     const method = req.method || "GET";
     const path = pathOf(req.url);
     const isData = Boolean(path && path.startsWith("/v1/"));
+    const isAlertsTest = path === "/v1/alerts/test";
     const cors = isData ? corsHeaders(req) : {};
+    if (isAlertsTest) cors["Access-Control-Allow-Methods"] = "GET, HEAD, POST";
 
     const key = clientKey(req);
-    const verdict = (path === "/v1/github/repos" ? githubLimiter : limiter).check(key);
+    const verdict = (path === "/v1/github/repos" ? githubLimiter : isAlertsTest ? alertsLimiter : limiter).check(key);
     if (!verdict.ok) {
       sendTooMany(res, verdict.retryAfter, isData);
       return;
@@ -443,7 +512,7 @@ function makeApiHandler() {
     }
     res.once("close", () => concurrency.leave(key));
 
-    if (!guard(req, res, { asJson: isData, method, route: path })) return;
+    if (!guard(req, res, { asJson: isData, method, route: path, allowPost: isAlertsTest, allowBody: isAlertsTest })) return;
 
     if (path === "/status" || path === "/status/") {
       sendRedirect(res, "https://status.marko.win", method);
@@ -492,6 +561,72 @@ function makeApiHandler() {
           sendJson(res, 200, { ok: true, service: detail }, cors, method === "HEAD");
         })
         .catch(() => sendJson(res, 500, { ok: false, error: { code: "internal", message: "The request failed." } }, cors));
+      return;
+    }
+
+    if (path === "/v1/alerts") {
+      alertsFetch("/api/public/summary")
+        .then(({ status, body }) => sendJson(res, status, body, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+      return;
+    }
+
+    if (path === "/v1/alerts/channels") {
+      alertsFetch("/api/public/channels")
+        .then(({ status, body }) => sendJson(res, status, body, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+      return;
+    }
+
+    if (path === "/v1/alerts/events") {
+      let limit = 20;
+      try {
+        const raw = new URL(req.url, "http://localhost").searchParams.get("limit");
+        if (raw !== null) limit = Math.min(200, Math.max(1, Number.parseInt(raw, 10) || 20));
+      } catch {
+        limit = 20;
+      }
+      alertsFetch(`/api/public/events?limit=${limit}`)
+        .then(({ status, body }) => sendJson(res, status, body, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+      return;
+    }
+
+    if (isAlertsTest) {
+      if (method !== "POST") {
+        sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "Only POST is allowed here." } }, { ...cors, Allow: "POST" });
+        return;
+      }
+      readBody(req, MAX_API_BODY)
+        .then((raw) => {
+          let payload = {};
+          if (raw.trim()) {
+            try {
+              payload = JSON.parse(raw);
+            } catch {
+              sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "The request was not understood." } }, cors);
+              return null;
+            }
+          }
+          const channel = payload && typeof payload.channel === "string" ? payload.channel : "";
+          if (channel && !["push", "discord", "webhook"].includes(channel)) {
+            sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "That channel does not exist." } }, cors);
+            return null;
+          }
+          const token = readInternalToken();
+          if (!token) {
+            sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not ready." } }, cors);
+            return null;
+          }
+          return alertsFetch("/internal/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-alerts-internal": token },
+            body: JSON.stringify(channel ? { channel } : {}),
+          })
+            .then(({ status, body }) => sendJson(res, status, body, cors))
+            .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+        })
+        .catch(() => sendJson(res, 413, { ok: false, error: { code: "body_too_large", message: "The request is too large." } }, cors));
       return;
     }
 

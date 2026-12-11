@@ -8,6 +8,7 @@ import { buildSnapshot } from "../shared/watch.mjs";
 
 const GITHUB_URL = "https://api.marko.win/v1/github/repos";
 const MARKO_URL = "https://marko.win/";
+const ALERTS_URL = "https://alerts.marko.win/";
 
 function json(status, body) {
   return new Response(JSON.stringify(body), {
@@ -38,21 +39,23 @@ function byUrl(map, fallback) {
   };
 }
 
-test("the page has two rows and the summary counts them", async () => {
+test("the page has three rows and the summary counts them", async () => {
   const http = byUrl({
     [GITHUB_URL]: () => json(200, { ok: true }),
     [MARKO_URL]: () => plain(200),
+    [ALERTS_URL]: () => plain(200),
   });
   const data = await buildSnapshot({ http });
   assert.deepEqual(
     data.services.map((row) => row.name),
-    ["github api", "marko.win"]
+    ["github api", "marko.win", "alerts"]
   );
   assert.equal(data.services.some((row) => /tunnel/i.test(row.name)), false);
-  assert.equal(data.summary.total, 2);
-  assert.equal(data.summary.up, 2);
+  assert.equal(data.summary.total, 3);
+  assert.equal(data.summary.up, 3);
   assert.equal(data.services.find((row) => row.key === "github").code, 200);
   assert.equal(data.services.find((row) => row.key === "markowin").code, 200);
+  assert.equal(data.services.find((row) => row.key === "alerts").code, 200);
   assert.equal(
     data.summary.up + data.summary.degraded + data.summary.down + data.summary.unknown,
     data.summary.total
@@ -63,6 +66,7 @@ test("an error answer is down and counted as down", async () => {
   const http = byUrl({
     [GITHUB_URL]: () => plain(500),
     [MARKO_URL]: () => plain(200),
+    [ALERTS_URL]: () => plain(200),
   });
   const data = await buildSnapshot({ http });
   const github = data.services.find((row) => row.key === "github");
@@ -73,8 +77,8 @@ test("an error answer is down and counted as down", async () => {
   assert.equal(marko.state, "up");
   assert.equal(marko.detail, "HTTP 200");
   assert.equal(marko.code, 200);
-  assert.equal(data.summary.total, 2);
-  assert.equal(data.summary.up, 1);
+  assert.equal(data.summary.total, 3);
+  assert.equal(data.summary.up, 2);
   assert.equal(data.summary.down, 1);
 });
 
@@ -82,14 +86,15 @@ test("a name that does not resolve is unknown, not down", async () => {
   const http = byUrl({
     [GITHUB_URL]: () => json(200, { ok: true }),
     [MARKO_URL]: () => dns("ENOTFOUND"),
+    [ALERTS_URL]: () => plain(200),
   });
   const data = await buildSnapshot({ http });
   const marko = data.services.find((row) => row.key === "markowin");
   assert.equal(marko.state, "unknown");
   assert.match(marko.detail, /The name did not resolve/);
   assert.equal(marko.code, null);
-  assert.equal(data.summary.total, 2);
-  assert.equal(data.summary.up, 1);
+  assert.equal(data.summary.total, 3);
+  assert.equal(data.summary.up, 2);
   assert.equal(data.summary.unknown, 1);
   assert.equal(data.summary.down, 0);
 });

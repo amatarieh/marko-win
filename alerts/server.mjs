@@ -64,7 +64,7 @@ const VERSION = "1.0.0";
 const SESSION_MS = 30 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
-const MAX_LOGIN_TRIES = 5;
+const MAX_LOGIN_TRIES = 6;
 const MAX_BODY = 64 * 1024;
 const LOG_MAX_BYTES = 256 * 1024;
 const POWERSHELL = process.env.SystemRoot
@@ -77,6 +77,7 @@ const STATE_FILE = join(DATA, "state.json");
 const SUBSCRIPTIONS_FILE = join(DATA, "subscriptions.json");
 const VAPID_FILE = join(DATA, "vapid.json");
 const HASH_FILE = join(DATA, "login.json");
+const INTERNAL_FILE = join(DATA, "internal.json");
 
 const CSP = [
   "default-src 'none'",
@@ -169,6 +170,16 @@ function saveSubscriptions() {
   writeJson(SUBSCRIPTIONS_FILE, subscriptions);
 }
 
+function loadInternalToken() {
+  const saved = readJson(INTERNAL_FILE, null);
+  if (saved && typeof saved.token === "string" && saved.token.length >= 32) return saved.token;
+  const token = randomBytes(32).toString("base64url");
+  writeJson(INTERNAL_FILE, { token });
+  return token;
+}
+
+const INTERNAL_TOKEN = loadInternalToken();
+
 /* ---------- login attempts ---------- */
 
 const attempts = new Map();
@@ -190,13 +201,15 @@ function failedAttempt(key, now = Date.now()) {
   const item = attempts.get(key);
   if (!item || now - item.first > LOGIN_WINDOW_MS) {
     attempts.set(key, { first: now, count: 1, lockUntil: 0 });
-    return;
+    return { locked: false, count: 1 };
   }
   item.count += 1;
   if (item.count >= MAX_LOGIN_TRIES) {
     item.lockUntil = now + LOGIN_LOCK_MS;
     item.count = MAX_LOGIN_TRIES;
+    return { locked: true, retryAfter: Math.ceil(LOGIN_LOCK_MS / 1000) };
   }
+  return { locked: false, count: item.count };
 }
 
 /* ---------- sessions ---------- */
@@ -258,11 +271,11 @@ function readHashFile() {
   }
 }
 
-function checkPassword(password, data) {
+function checkPin(pin, data) {
   try {
     const salt = Buffer.from(data.salt, "base64");
     const expected = Buffer.from(data.hash, "base64");
-    const actual = scryptSync(Buffer.from(password, "utf8"), salt, data.keylen, { N: data.N, r: data.r, p: data.p });
+    const actual = scryptSync(Buffer.from(pin, "utf8"), salt, data.keylen, { N: data.N, r: data.r, p: data.p });
     return actual.length === expected.length && timingSafeEqual(actual, expected);
   } catch {
     return false;
@@ -276,6 +289,14 @@ function pathOf(url) {
   try {
     const decoded = decodeURIComponent(cut);
     return decoded.startsWith("/") ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function queryValue(req, name) {
+  try {
+    return new URL(req.url, "http://localhost").searchParams.get(name);
   } catch {
     return null;
   }
@@ -965,6 +986,32 @@ async function handler(req, res) {
       sendJson(res, 200, { ok: true, service: "alerts.marko.win", status: "up", version: VERSION, uptime: Math.round(process.uptime()) });
       return;
     }
+    if (path === "/api/public/summary") {
+      sendJson(res, 200, {
+        ok: true,
+        service: {
+          name: "alerts.marko.win",
+          state: "up",
+          version: VERSION,
+          uptime: Math.round(process.uptime()),
+          port: PORT,
+          latestEvent: history[0] || null,
+          pushCount: subscriptions.length,
+        },
+      });
+      return;
+    }
+    if (path === "/api/public/channels") {
+      sendJson(res, 200, { ok: true, channels: publicChannelConfig(config) });
+      return;
+    }
+    if (path === "/api/public/events") {
+      const raw = queryValue(req, "limit");
+      const limit = raw === null ? 20 : Math.min(200, Math.max(1, Number.parseInt(raw, 10) || 20));
+      const events = history.slice(0, limit);
+      sendJson(res, 200, { ok: true, count: events.length, events });
+      return;
+    }
     if (path === "/") {
       const session = authFor(req);
       if (session) sendHtml(res, 200, dashboardPage(), refreshCookie(session));
@@ -1023,21 +1070,58 @@ async function handler(req, res) {
     return;
   }
 
+  if (path === "/internal/test") {
+    if (!sameToken(String(req.headers["x-alerts-internal"] || ""), INTERNAL_TOKEN)) {
+      sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "The request was refused." } });
+      return;
+    }
+    let payload = {};
+    try {
+      payload = body.trim() ? JSON.parse(body) : {};
+    } catch {
+      sendJson(res, 400, { ok: false, error: { code: "bad_request", message: "The request was not understood." } });
+      return;
+    }
+    const channel = payload && typeof payload.channel === "string" ? payload.channel : "";
+    if (channel && !["push", "discord", "webhook"].includes(channel)) {
+      sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "That channel does not exist." } });
+      return;
+    }
+    const entry = await emitEvent({
+      kind: "test",
+      service: "alerts.marko.win",
+      state: "test",
+      message: "api test event",
+    }, { force: true, only: channel || undefined });
+    sendJson(res, 200, {
+      ok: true,
+      channels: entry ? entry.channels : [],
+      message: entry && entry.channels.length ? `sent to ${entry.channels.join(", ")}` : "no channel received the test",
+    });
+    return;
+  }
+
   if (path === "/login") {
     const attempt = attemptState(key);
     if (attempt.blocked) {
-      sendHtml(res, 429, await loginPage("too many tries. try again later."), { "Retry-After": String(attempt.retryAfter || 1) });
+      log(`blocked pin attempt from ${key}`);
+      sendHtml(res, 429, await loginPage("too many wrong tries, try again in 15 minutes."), { "Retry-After": String(attempt.retryAfter || 1) });
       return;
     }
-    const password = parseForm(body).password || "";
+    const pin = parseForm(body).pin || "";
     const hash = readHashFile();
     if (!hash) {
       sendHtml(res, 503, await loginPage("sign in is not available."));
       return;
     }
-    if (!password || !checkPassword(password, hash)) {
-      failedAttempt(key);
-      sendHtml(res, 401, await loginPage("the password is not correct."));
+    if (!/^\d{6}$/.test(pin) || !checkPin(pin, hash)) {
+      const state = failedAttempt(key);
+      log(`failed pin from ${key}`);
+      if (state.locked) {
+        sendHtml(res, 429, await loginPage("too many wrong tries, try again in 15 minutes."), { "Retry-After": String(state.retryAfter || 900) });
+        return;
+      }
+      sendHtml(res, 401, await loginPage("the pin is not correct."));
       return;
     }
     attempts.delete(key);
