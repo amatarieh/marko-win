@@ -19,6 +19,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { githubInfo } from "./github.mjs";
+import { isPublicHttpUrl } from "../security.mjs";
 
 const DATA_FILE = fileURLToPath(new URL("./apis.json", import.meta.url));
 const CACHE_MS = 30 * 1000;
@@ -109,12 +110,12 @@ function describeError(error, timeoutMs = TIMEOUT_MS) {
 }
 
 // One live call. Returns the answer, or a reason why there is none.
-async function call(url, { timeoutMs = TIMEOUT_MS, http = fetch } = {}) {
+async function call(url, { timeoutMs = TIMEOUT_MS, http = fetch, redirect = "follow" } = {}) {
   const started = Date.now();
   try {
     const response = await http(url, {
       method: "GET",
-      redirect: "follow",
+      redirect,
       headers: { "User-Agent": USER_AGENT, Accept: "application/json, text/html;q=0.5" },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -173,11 +174,14 @@ async function checkGithub(service, options) {
 }
 
 async function checkSimple(service, options) {
-  const result = await call(service.url, options);
+  const result = await call(service.url, { ...options, redirect: service.custom ? "manual" : "follow" });
   if (!result.response) return failed(result, options.timeoutMs || TIMEOUT_MS, service.url);
 
   const { response, ms } = result;
   drop(response);
+  if (service.custom && response.status >= 300 && response.status < 400) {
+    return { state: "unknown", detail: "The check redirected", ms, code: response.status };
+  }
   if (goodStatus(response.status)) return { state: "up", detail: `HTTP ${response.status}`, ms, code: response.status };
   return { state: "down", detail: `HTTP ${response.status}`, ms, code: response.status };
 }
@@ -211,6 +215,7 @@ function extraEntry(entry) {
     url: typeof entry.url === "string" ? entry.url : "",
     link: typeof entry.link === "string" ? entry.link : typeof entry.url === "string" ? entry.url : "",
     note: typeof entry.note === "string" ? entry.note.slice(0, 160) : "Added in api/apis.json.",
+    custom: true,
   };
 }
 
@@ -231,6 +236,9 @@ export async function buildSnapshot(options = {}) {
 
       if (!service.url) {
         return { ...base, state: "unknown", detail: "No URL to check", code: null };
+      }
+      if (service.custom && !(await isPublicHttpUrl(service.url))) {
+        return { ...base, state: "unknown", detail: "The address is not public", code: null };
       }
 
       try {
