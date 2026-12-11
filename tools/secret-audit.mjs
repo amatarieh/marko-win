@@ -137,7 +137,9 @@ for (const hit of findings) {
 }
 
 if (unique.length === 0) {
+  const lookedFor = [...new Set([...FORBIDDEN_PATHS, ...PATTERNS].map(([name]) => name))];
   console.log(`secret-audit: clean. ${treeFiles} tracked text files and ${historyBlobs} history blobs checked.`);
+  console.log(`secret-audit: looked for ${lookedFor.join(", ")}.`);
   process.exit(0);
 }
 
