@@ -462,11 +462,16 @@ function makeApiHandler() {
     const path = pathOf(req.url);
     const isData = Boolean(path && path.startsWith("/v1/"));
     const isAlertsTest = path === "/v1/alerts/test";
+    const isAlertsRuleWrite = path === "/v1/alerts/rules" || path === "/v1/alerts/rules/delete";
+    const isAlertsWrite = isAlertsTest || isAlertsRuleWrite;
     const cors = isData ? corsHeaders(req) : {};
-    if (isAlertsTest) cors["Access-Control-Allow-Methods"] = "GET, HEAD, POST";
+    if (isAlertsWrite) {
+      cors["Access-Control-Allow-Methods"] = "GET, HEAD, POST";
+      cors["Access-Control-Allow-Headers"] = "Accept, Content-Type, x-alerts-inbound";
+    }
 
     const key = clientKey(req);
-    const verdict = (path === "/v1/github/repos" ? githubLimiter : isAlertsTest ? alertsLimiter : limiter).check(key);
+    const verdict = (path === "/v1/github/repos" ? githubLimiter : isAlertsWrite ? alertsLimiter : limiter).check(key);
     if (!verdict.ok) {
       sendTooMany(res, verdict.retryAfter, isData);
       return;
@@ -477,7 +482,7 @@ function makeApiHandler() {
     }
     res.once("close", () => concurrency.leave(key));
 
-    if (!guard(req, res, { asJson: isData, method, route: path, allowPost: isAlertsTest, allowBody: isAlertsTest })) return;
+    if (!guard(req, res, { asJson: isData, method, route: path, allowPost: isAlertsWrite, allowBody: isAlertsWrite })) return;
 
     if (path === "/status" || path === "/status/") {
       sendRedirect(res, "https://status.marko.win", method);
@@ -539,7 +544,34 @@ function makeApiHandler() {
       return;
     }
 
-    if (isAlertsTest) {
+    if (path === "/v1/alerts/rules" && method !== "POST") {
+      alertsFetch("/api/public/rules")
+        .then(({ status, body }) => sendJson(res, status, body, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+      return;
+    }
+
+    if (path === "/v1/alerts/overview") {
+      alertsFetch("/api/public/overview")
+        .then(({ status, body }) => sendJson(res, status, body, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+      return;
+    }
+
+    if (path === "/v1/alerts/history") {
+      let query = "";
+      try {
+        query = new URL(req.url, "http://localhost").searchParams.toString().slice(0, 400);
+      } catch {
+        query = "";
+      }
+      alertsFetch(`/api/public/history${query ? `?${query}` : ""}`)
+        .then(({ status, body }) => sendJson(res, status, body, cors, method === "HEAD"))
+        .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+      return;
+    }
+
+    if (isAlertsWrite) {
       if (method !== "POST") {
         sendJson(res, 405, { ok: false, error: { code: "method_not_allowed", message: "only post is allowed here." } }, { ...cors, Allow: "POST" });
         return;
@@ -560,20 +592,35 @@ function makeApiHandler() {
               return null;
             }
           }
-          const channel = payload && typeof payload.channel === "string" ? payload.channel : "";
-          if (channel && !["push", "discord", "webhook"].includes(channel)) {
-            sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "that channel does not exist." } }, cors);
+          if (isAlertsTest) {
+            const channel = payload && typeof payload.channel === "string" ? payload.channel : "";
+            if (channel && !["push", "discord", "webhook"].includes(channel)) {
+              sendJson(res, 400, { ok: false, error: { code: "bad_channel", message: "that channel does not exist." } }, cors);
+              return null;
+            }
+            const token = readInternalToken();
+            if (!token) {
+              sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "the alerts service is not ready." } }, cors);
+              return null;
+            }
+            return alertsFetch("/internal/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-alerts-internal": token },
+              body: JSON.stringify(channel ? { channel } : {}),
+            })
+              .then(({ status, body }) => sendJson(res, status, body, cors))
+              .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));
+          }
+          const secret = String(req.headers["x-alerts-inbound"] || "");
+          if (!secret || secret.length > 512) {
+            sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "the inbound secret is needed to change a rule." } }, cors);
             return null;
           }
-          const token = readInternalToken();
-          if (!token) {
-            sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "the alerts service is not ready." } }, cors);
-            return null;
-          }
-          return alertsFetch("/internal/test", {
+          const target = path === "/v1/alerts/rules" ? "/api/rules" : "/api/rules/delete";
+          return alertsFetch(target, {
             method: "POST",
-            headers: { "Content-Type": "application/json", "x-alerts-internal": token },
-            body: JSON.stringify(channel ? { channel } : {}),
+            headers: { "Content-Type": "application/json", "x-alerts-inbound": secret },
+            body: JSON.stringify(payload),
           })
             .then(({ status, body }) => sendJson(res, status, body, cors))
             .catch(() => sendJson(res, 503, { ok: false, error: { code: "alerts_unavailable", message: "The alerts service is not answering." } }, cors));

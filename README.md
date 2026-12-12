@@ -22,7 +22,7 @@ browser -> marko.win:8080          /  and  /api/repos
 browser -> api.marko.win:9022      /, /docs, /v1/*
 browser -> status.marko.win:9025   /, /v1/status, /v1/services/<key>
 browser -> tester.marko.win:9030   /, /login, /api/force, /api/clear, /api/logout
-browser -> alerts.marko.win:9035   /, /login, /api/overview, /api/config, /api/subscribe, /api/inbound, /api/test, /api/test-all
+browser -> alerts.marko.win:9035   /, /login, /api/overview, /api/config, /api/rules, /api/rules/delete, /api/subscribe, /api/inbound, /api/test, /api/test-all
 ```
 
 The status service checks the public names:
@@ -130,10 +130,11 @@ and `marko.win`, the API, status, tester and alerts health routes, the System
 event log for power changes, the listening process on each service port, and
 free disk, memory and sustained CPU.
 
-The event catalog has 73 kinds across service state, power, resources,
+The event catalog has 76 kinds across service state, power, resources,
 processes, data, security and digests. Each kind has a lower case label, a
 default level of `info`, `warn` or `critical`, and its own switch on every
-channel. The page can also set levels in the history filters.
+channel. The page can also set levels in the history filters. Three kinds are
+made by the engine itself: `alert_group`, `alert_digest` and `alert_suppressed`.
 
 - Discord receives one rich embed per event: a state colour, a lower case
 title, a one sentence description, ordered fields, a footer with host, level
@@ -145,10 +146,23 @@ for being too large. The custom webhook receives the same fields as plain JSON.
   shutdown, sleep and resume. No extra package is needed. Boot and 1, 7 and 30
 day uptime milestones are also reported.
 - A state change makes one event. Down, degraded, up and unknown are separate.
-  The five minute window is per service and state; a recovery after a down is
-  never held back by it. Slow responses, rising latency, flapping, HTTP code
-  changes, version changes and deploy finishes add detail without replacing
-  the state change.
+  Slow responses, rising latency, flapping, HTTP code changes, version changes
+  and deploy finishes add detail without replacing the state change.
+- Frequency rules ignore an event when one kind fires too often. A rule names a
+  kind (or any), a channel (or any), an optional service, a maximum count, a
+  rolling window in minutes and an optional cooldown in minutes. It can count
+  each service apart or all services together, and it can send one summary at
+  the end of the window. A suppressed event is never sent to a channel, but it
+  stays in the history with the rule, the count and the first and last time.
+  Two rules are on by default: `repeat guard` (one per service per five
+  minutes) and `burst guard` (more than eight of one kind in ten minutes).
+  Neither can mute a critical event. A rule only does that when its
+  `critical` switch is on, and the page then shows `critical muted`.
+- A burst of related events is grouped into one message for the channel, and a
+  digest can replace instant messages per channel, for example one message
+  every 60 minutes. Quiet hours per channel hold non critical events until the
+  window ends and then send them as one message. Critical events always send.
+  Events that wait are marked `queued` in the history.
 - Channels are browser Web Push with VAPID, a Discord webhook and any JSON
   webhook with a method and an optional shared-secret header. Each channel has
   its own switch and event-kind list. One failed channel does not stop another.
@@ -158,9 +172,21 @@ day uptime milestones are also reported.
   packet loss and uptime milestones.
 - Mute and snooze work per kind and per channel, with a timed maintenance
   window that silences everything except `critical` events.
-- The last 200 events stay in the data folder, newest first, with their level
-  and the channels that received each one. The history filters by level,
-  service, kind and free text.
+- The last 500 events stay in the data folder, newest first, with their level,
+  their state (`sent`, `grouped`, `queued`, `suppressed`, `summary` or
+  `blocked`) and the channels that received each one. The history filters by
+  level, service, kind, channel, state, time window and free text. A row for a
+  suppressed event shows the rule that matched and opens that rule for a
+  change.
+- The overview section shows the service states, the open alert count, the
+  suppressions of the last 24 hours, what each channel delivered since the
+  restart and the events that wait now.
+- Rule changes are available at `POST /api/rules` and `POST /api/rules/delete`
+  on the alerts service, as a session with a CSRF token or with the inbound
+  secret in `x-alerts-inbound`. The public API mirrors them at
+  `POST /v1/alerts/rules` and `POST /v1/alerts/rules/delete`, and the read
+  routes are `GET /v1/alerts/rules`, `/v1/alerts/overview` and
+  `/v1/alerts/history`.
 - `POST /api/inbound` takes an authenticated, CSRF checked JSON body with
   `kind`, `service`, `state`, `level`, `message` and optional `fields` for a
   custom check or inbound alert.
@@ -173,6 +199,11 @@ day uptime milestones are also reported.
 - The page uses the shared stylesheet and is full width on a desktop and one
   column on a phone. The browser subscribes from the push card; the service
   worker shows the notification when the page is closed.
+
+`node tools/smoke-alerts.mjs` starts the alerts service on port 9036 with a
+temporary data folder and a local webhook mock, sends a burst of six events,
+and checks that two are queued, four are suppressed and one summary arrives.
+It reads and writes nothing outside the temporary folder.
 
 Data lives in `C:\ProgramData\marko-win\alerts`. The four older services and
 their ports are not changed by `install-alerts.ps1`. The example alert config is

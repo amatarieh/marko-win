@@ -64,18 +64,38 @@
         <h2 class="docs-h2">alerts</h2>
         <p class="docs-p">server and service alerts, with push, discord and webhook channels. channel secrets are masked in every answer.</p>
         <ul class="docs-routes">
-          <li class="docs-route"><code>GET /v1/alerts</code><span>the alerts service summary: state, port, uptime and latest event</span></li>
-          <li class="docs-route"><code>GET /v1/alerts/channels</code><span>the channel list, with every url and header value masked</span></li>
-          <li class="docs-route"><code>GET /v1/alerts/events</code><span>the recent events, newest first; add <code>?limit=20</code> for 1 to 200</span></li>
+          <li class="docs-route"><code>GET /v1/alerts</code><span>the alerts summary: state, port, uptime, open alerts, suppressions and the latest event</span></li>
+          <li class="docs-route"><code>GET /v1/alerts/overview</code><span>service states, open alerts, delivery counts, queued events and recent suppressions</span></li>
+          <li class="docs-route"><code>GET /v1/alerts/channels</code><span>the channel list, with every url and header value masked, plus digests and quiet hours</span></li>
+          <li class="docs-route"><code>GET /v1/alerts/rules</code><span>every frequency rule with the count it suppressed, the quiet hours and the digests</span></li>
+          <li class="docs-route"><code>GET /v1/alerts/history</code><span>the event history; filters: kind, level, service, channel, status, since and q</span></li>
+          <li class="docs-route"><code>GET /v1/alerts/events</code><span>the recent events, newest first; add <code>?limit=20</code> for 1 to 500</span></li>
           <li class="docs-route"><code>POST /v1/alerts/test</code><span>send a test event to every enabled channel, or to one channel with <code>{"channel":"push"}</code></span></li>
+          <li class="docs-route"><code>POST /v1/alerts/rules</code><span>add or change one frequency rule</span></li>
+          <li class="docs-route"><code>POST /v1/alerts/rules/delete</code><span>remove one rule with <code>{"id":"rule-name"}</code></span></li>
         </ul>
         <p class="docs-p">the test route accepts an empty body or one optional channel: push, discord or webhook. it sends only to enabled channels.</p>
+        <p class="docs-p">a rule takes <code>kind</code> and <code>channel</code> (a name or <code>*</code>), <code>maxCount</code>, <code>windowMinutes</code>, <code>cooldownMinutes</code>, <code>service</code>, <code>perService</code>, <code>summary</code>, <code>critical</code> and <code>enabled</code>. omit <code>id</code> to add a rule. a critical event is only suppressed when the rule sets <code>critical</code> to true.</p>
+        <p class="docs-p">a rule change needs the inbound secret in the <code>x-alerts-inbound</code> header. the read routes need no key.</p>
+      </section>
+
+      <section class="docs-section">
+        <h2 class="docs-h2">alert history states</h2>
+        <ul class="docs-routes">
+          <li class="docs-route"><code>sent</code><span>one channel received the message</span></li>
+          <li class="docs-route"><code>grouped</code><span>the event went out inside one grouped message with its neighbours</span></li>
+          <li class="docs-route"><code>queued</code><span>the event waits for its digest window or for quiet hours to end</span></li>
+          <li class="docs-route"><code>suppressed</code><span>a frequency rule ignored the event; the row keeps the rule, the count and the first and last time</span></li>
+          <li class="docs-route"><code>summary</code><span>the one message that replaced a suppressed burst</span></li>
+          <li class="docs-route"><code>blocked</code><span>no channel takes this kind now: off, muted or in maintenance</span></li>
+        </ul>
+        <p class="docs-p">a suppressed event is never sent to a channel. its row stays in the history, and one summary goes out at the end of the rule window.</p>
       </section>
 
       <section class="docs-section">
         <h2 class="docs-h2">auth and limits</h2>
         <p class="docs-p">no key is needed. the github token is read from the machine environment and is never in a response. without a token github allows 60 requests an hour; with a read only token it allows 5000.</p>
-        <p class="docs-p">the api answers data routes from https://marko.win, https://status.marko.win and https://api.marko.win. every route takes GET or HEAD and refuses a request body, except the alerts test route, which takes POST and a small JSON body.</p>
+        <p class="docs-p">the api answers data routes from https://marko.win, https://status.marko.win and https://api.marko.win. every route takes GET or HEAD and refuses a request body, except the three alerts write routes: test, rules and rules/delete. each write route takes POST and a small JSON body.</p>
       </section>
 
       <section class="docs-section">

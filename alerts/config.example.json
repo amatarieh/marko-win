@@ -16,5 +16,46 @@
     "memoryPercent": 90,
     "cpuPercent": 85,
     "cpuSustainedSeconds": 60
-  }
+  },
+  "rules": [
+    {
+      "id": "rule-repeat",
+      "label": "repeat guard",
+      "kind": "*",
+      "service": "",
+      "channel": "*",
+      "maxCount": 1,
+      "windowMinutes": 5,
+      "cooldownMinutes": 0,
+      "perService": true,
+      "summary": true,
+      "critical": false,
+      "enabled": true
+    },
+    {
+      "id": "rule-burst",
+      "label": "burst guard",
+      "kind": "*",
+      "service": "",
+      "channel": "*",
+      "maxCount": 8,
+      "windowMinutes": 10,
+      "cooldownMinutes": 0,
+      "perService": false,
+      "summary": true,
+      "critical": false,
+      "enabled": true
+    }
+  ],
+  "digests": {
+    "push": { "enabled": false, "minutes": 60 },
+    "discord": { "enabled": false, "minutes": 60 },
+    "webhook": { "enabled": false, "minutes": 60 }
+  },
+  "quietHours": {
+    "push": { "enabled": false, "start": "22:00", "end": "07:00" },
+    "discord": { "enabled": false, "start": "22:00", "end": "07:00" },
+    "webhook": { "enabled": false, "start": "22:00", "end": "07:00" }
+  },
+  "groupSeconds": 10
 }

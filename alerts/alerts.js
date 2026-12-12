@@ -10,9 +10,20 @@
   var history = [];
   var mutes = {};
   var maintenance = { until: 0, reason: "" };
-  var historyFilter = { search: "", level: "", service: "", kind: "" };
+  var rules = [];
+  var digests = {};
+  var quietHours = {};
+  var services = [];
+  var openAlerts = 0;
+  var delivery = {};
+  var queued = {};
+  var recentSuppressions = [];
+  var suppressed24h = 0;
+  var groupSeconds = 10;
+  var historyFilter = { search: "", level: "", service: "", kind: "", channel: "", status: "", since: "" };
   var pushCount = 0;
   var vapidKey = "";
+  var editingRule = "";
   var busy = false;
 
   var channelList = document.getElementById("channel-list");
@@ -23,14 +34,21 @@
   var muteResult = document.getElementById("mute-result");
   var maintenanceResult = document.getElementById("maintenance-result");
   var muteList = document.getElementById("mute-list");
+  var ruleList = document.getElementById("rule-list");
+  var ruleResult = document.getElementById("rule-result");
+  var overviewStates = document.getElementById("overview-states");
+  var overviewStats = document.getElementById("overview-stats");
+  var overviewSuppressed = document.getElementById("overview-suppressed");
+  var overviewStamp = document.getElementById("overview-stamp");
 
   function text(value) {
     return document.createTextNode(value === null || value === undefined ? "" : String(value));
   }
 
-  function el(tag, className) {
+  function el(tag, className, content) {
     var node = document.createElement(tag);
     if (className) node.className = className;
+    if (content !== undefined && content !== null) node.appendChild(text(content));
     return node;
   }
 
@@ -47,13 +65,12 @@
   }
 
   function api(path, body) {
-    var options = {
+    return fetch(path, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", "x-csrf": csrf },
       body: JSON.stringify(body || {}),
-    };
-    return fetch(path, options).then(function (response) {
+    }).then(function (response) {
       if (response.status === 401) {
         goLogin();
         throw new Error("sign in again.");
@@ -80,26 +97,257 @@
         return response.json();
       })
       .then(function (data) {
-        csrf = data.csrf;
-        cfg = data.config;
-        kinds = data.eventKinds || [];
-        history = data.history || [];
-        mutes = data.mutes || (data.config && data.config.mutes) || {};
-        maintenance = data.maintenance || (data.config && data.config.maintenance) || { until: 0, reason: "" };
-        pushCount = data.pushCount || 0;
-        vapidKey = data.vapidPublicKey || "";
-        renderChannels();
-        renderThresholds(data.thresholds);
-        renderMuteControls();
-        renderHistoryFilters();
-        renderHistory();
-        renderMaintenance();
+        apply(data);
         setStatus("signed in. " + pushCount + " browser subscription" + (pushCount === 1 ? "" : "s") + ".");
       })
       .catch(function (error) {
         setStatus(error.message || "the settings could not be read.");
       });
   }
+
+  function apply(data) {
+    csrf = data.csrf;
+    cfg = data.config;
+    kinds = data.eventKinds || [];
+    history = data.history || [];
+    mutes = data.mutes || (data.config && data.config.mutes) || {};
+    maintenance = data.maintenance || (data.config && data.config.maintenance) || { until: 0, reason: "" };
+    rules = data.rules || [];
+    services = data.services || [];
+    openAlerts = Number(data.openAlerts) || 0;
+    delivery = data.delivery || {};
+    queued = data.queued || {};
+    recentSuppressions = data.recentSuppressions || [];
+    suppressed24h = Number(data.suppressed24h) || 0;
+    groupSeconds = data.groupSeconds === undefined ? 10 : Number(data.groupSeconds);
+    digests = {};
+    (data.digests || []).forEach(function (item) { digests[item.channel] = item; });
+    quietHours = data.quietHours || {};
+    pushCount = data.pushCount || 0;
+    vapidKey = data.vapidPublicKey || "";
+    renderOverview();
+    renderChannels();
+    renderRules();
+    renderThresholds(data.thresholds);
+    renderMuteControls();
+    renderHistoryFilters();
+    renderHistory();
+    renderMaintenance();
+  }
+
+  /* ---------- overview ---------- */
+
+  function stat(label, value, hint) {
+    var group = el("div", "stat");
+    var term = el("dt", "stat-label", label);
+    var number = el("dd", "stat-value", value);
+    group.appendChild(term);
+    group.appendChild(number);
+    if (hint) group.appendChild(el("dd", "stat-hint", hint));
+    return group;
+  }
+
+  function renderOverview() {
+    if (overviewStamp) {
+      overviewStamp.textContent = openAlerts
+        ? openAlerts + " service" + (openAlerts === 1 ? " is" : "s are") + " not up."
+        : "every service is up.";
+    }
+    if (overviewStates) {
+      overviewStates.replaceChildren();
+      if (!services.length) {
+        overviewStates.appendChild(el("p", "alert-note", "no service states are known yet."));
+      } else {
+        services.forEach(function (service) {
+          var row = el("div", "state-row");
+          row.appendChild(el("span", "state-name", service.name));
+          row.appendChild(el("span", "state-pill state-pill-" + service.state, service.state));
+          overviewStates.appendChild(row);
+        });
+      }
+    }
+    if (overviewStats) {
+      overviewStats.replaceChildren();
+      overviewStats.appendChild(stat("open alerts", String(openAlerts), openAlerts ? "not up" : "none"));
+      overviewStats.appendChild(stat("suppressed, 24 h", String(suppressed24h), "ignored for frequency"));
+      overviewStats.appendChild(stat("push delivered", String(Number(delivery.push) || 0), "since restart"));
+      overviewStats.appendChild(stat("discord delivered", String(Number(delivery.discord) || 0), "since restart"));
+      overviewStats.appendChild(stat("webhook delivered", String(Number(delivery.webhook) || 0), "since restart"));
+      overviewStats.appendChild(stat(
+        "queued now",
+        String((Number(queued.push) || 0) + (Number(queued.discord) || 0) + (Number(queued.webhook) || 0)),
+        "group, digest or quiet hours",
+      ));
+    }
+    if (!overviewSuppressed) return;
+    overviewSuppressed.replaceChildren();
+    if (!recentSuppressions.length) {
+      overviewSuppressed.appendChild(el("p", "alert-note", "no alert has been suppressed yet."));
+      return;
+    }
+    overviewSuppressed.appendChild(el("p", "alert-subhead", "recent suppressions"));
+    recentSuppressions.forEach(function (item) {
+      var row = el("div", "suppress-row");
+      row.appendChild(el("time", "suppress-time", localTime(item.time)));
+      row.appendChild(el("span", "suppress-rule", item.rule || "rule"));
+      row.appendChild(el("span", "suppress-text", kindLabel(item.kind) + " · " + item.service + " · " + item.channel));
+      row.appendChild(el("span", "suppress-count", item.folded ? item.folded + " folded" : item.count + " in window"));
+      overviewSuppressed.appendChild(row);
+    });
+  }
+
+  /* ---------- rules ---------- */
+
+  function kindOptions(select, anyLabel) {
+    if (!select) return;
+    select.replaceChildren();
+    if (anyLabel) {
+      var any = document.createElement("option");
+      any.value = "*";
+      any.textContent = anyLabel;
+      select.appendChild(any);
+    }
+    kinds.forEach(function (item) {
+      var option = document.createElement("option");
+      option.value = item.key;
+      option.textContent = item.label + " · " + item.level;
+      select.appendChild(option);
+    });
+  }
+
+  function renderRules() {
+    if (!ruleList) return;
+    ruleList.replaceChildren();
+    if (!rules.length) {
+      ruleList.appendChild(el("p", "alert-note", "no rules. a burst is sent one message at a time until you add one."));
+    }
+    rules.forEach(function (rule) {
+      var row = el("article", "rule-row");
+      row.setAttribute("data-rule", rule.id);
+      var head = el("div", "rule-head");
+      head.appendChild(el("h3", "rule-name", rule.label || "rule"));
+      var stats = (rule.suppressed || 0) + " suppressed";
+      if (rule.summaries) stats += " · " + rule.summaries + " summar" + (rule.summaries === 1 ? "y" : "ies");
+      head.appendChild(el("span", "rule-stat", stats));
+      row.appendChild(head);
+      var meta = el("p", "rule-text", rule.text || "");
+      row.appendChild(meta);
+      var tags = el("div", "rule-tags");
+      if (!rule.enabled) tags.appendChild(el("span", "event-level event-level-info", "off"));
+      if (rule.critical) tags.appendChild(el("span", "event-level event-level-warn", "critical muted"));
+      if (rule.summary) tags.appendChild(el("span", "rule-note", "one summary at the end"));
+      else tags.appendChild(el("span", "rule-note", "no summary"));
+      if (rule.lastSuppressedAt) tags.appendChild(el("span", "rule-note", "last " + localTime(new Date(rule.lastSuppressedAt).toISOString())));
+      var edit = el("button", "button button-quiet", "edit");
+      edit.type = "button";
+      edit.addEventListener("click", function () { fillRule(rule); });
+      tags.appendChild(edit);
+      row.appendChild(tags);
+      ruleList.appendChild(row);
+    });
+  }
+
+  function fillRule(rule) {
+    editingRule = rule ? rule.id : "";
+    kindOptions(document.getElementById("rule-kind"), "any kind");
+    if (rule) {
+      document.getElementById("rule-kind").value = rule.kind;
+      document.getElementById("rule-channel").value = rule.channel;
+      document.getElementById("rule-service").value = rule.service || "";
+      document.getElementById("rule-max").value = rule.maxCount;
+      document.getElementById("rule-window").value = rule.windowMinutes;
+      document.getElementById("rule-cooldown").value = rule.cooldownMinutes;
+      document.getElementById("rule-label").value = rule.label || "";
+      document.getElementById("rule-per-service").checked = Boolean(rule.perService);
+      document.getElementById("rule-summary").checked = Boolean(rule.summary);
+      document.getElementById("rule-critical").checked = Boolean(rule.critical);
+      document.getElementById("rule-enabled").checked = Boolean(rule.enabled);
+      setResult(ruleResult, "editing " + (rule.label || rule.id) + ".");
+    } else {
+      document.getElementById("rule-kind").value = "*";
+      document.getElementById("rule-channel").value = "*";
+      document.getElementById("rule-service").value = "";
+      document.getElementById("rule-max").value = 5;
+      document.getElementById("rule-window").value = 10;
+      document.getElementById("rule-cooldown").value = 0;
+      document.getElementById("rule-label").value = "";
+      document.getElementById("rule-per-service").checked = true;
+      document.getElementById("rule-summary").checked = true;
+      document.getElementById("rule-critical").checked = false;
+      document.getElementById("rule-enabled").checked = true;
+      setResult(ruleResult, "a new rule.");
+    }
+    var form = document.getElementById("rule-form");
+    if (form && form.scrollIntoView) form.scrollIntoView({ block: "nearest" });
+  }
+
+  function ruleFromForm() {
+    var kind = document.getElementById("rule-kind").value || "*";
+    var channel = document.getElementById("rule-channel").value || "*";
+    var label = document.getElementById("rule-label").value.trim();
+    return {
+      id: editingRule || undefined,
+      kind: kind,
+      channel: channel,
+      service: document.getElementById("rule-service").value.trim(),
+      maxCount: Number(document.getElementById("rule-max").value),
+      windowMinutes: Number(document.getElementById("rule-window").value),
+      cooldownMinutes: Number(document.getElementById("rule-cooldown").value),
+      label: label,
+      perService: document.getElementById("rule-per-service").checked,
+      summary: document.getElementById("rule-summary").checked,
+      critical: document.getElementById("rule-critical").checked,
+      enabled: document.getElementById("rule-enabled").checked,
+    };
+  }
+
+  function saveRule(event) {
+    if (event) event.preventDefault();
+    if (busy) return;
+    var payload = ruleFromForm();
+    if (payload.maxCount < 1 || payload.windowMinutes < 1) {
+      setResult(ruleResult, "the count and the window must be at least 1.");
+      return;
+    }
+    if (payload.critical && !window.confirm("This rule will also mute critical events. Continue?")) return;
+    busy = true;
+    setResult(ruleResult, "saving...");
+    api("/api/rules", { rule: payload })
+      .then(function (data) {
+        rules = data.rules || rules;
+        editingRule = data.rule && data.rule.id ? data.rule.id : editingRule;
+        renderRules();
+        setResult(ruleResult, "saved. " + (data.rule && data.rule.text ? data.rule.text : ""));
+      })
+      .catch(function (error) {
+        setResult(ruleResult, error.message || "the rule was not saved.");
+      })
+      .finally(function () { busy = false; });
+  }
+
+  function deleteRule() {
+    if (!editingRule) {
+      setResult(ruleResult, "choose a rule to delete first.");
+      return;
+    }
+    if (!window.confirm("Delete this rule? Its history rows stay.")) return;
+    busy = true;
+    setResult(ruleResult, "deleting...");
+    api("/api/rules/delete", { id: editingRule })
+      .then(function (data) {
+        rules = data.rules || [];
+        editingRule = "";
+        renderRules();
+        fillRule(null);
+        setResult(ruleResult, "the rule was deleted.");
+      })
+      .catch(function (error) {
+        setResult(ruleResult, error.message || "the rule was not deleted.");
+      })
+      .finally(function () { busy = false; });
+  }
+
+  /* ---------- channels ---------- */
 
   function renderThresholds(thresholds) {
     if (!thresholds) return;
@@ -122,14 +370,14 @@
     });
   }
 
-  function makeSwitch(name, checked) {
+  function makeSwitch(name, checked, labelText, attribute) {
     var label = el("label", "switch");
     var input = document.createElement("input");
     input.type = "checkbox";
     input.checked = Boolean(checked);
-    input.setAttribute("data-enabled", name);
+    input.setAttribute(attribute || "data-enabled", name);
     label.appendChild(input);
-    label.appendChild(text("enabled"));
+    label.appendChild(text(labelText || "enabled"));
     return label;
   }
 
@@ -183,6 +431,57 @@
     return fieldset;
   }
 
+  function quietFor(name) {
+    return quietHours[name] || { enabled: false, start: "22:00", end: "07:00" };
+  }
+
+  function digestFor(name) {
+    return digests[name] || { enabled: false, minutes: 60 };
+  }
+
+  function channelTiming(channel, name) {
+    var block = el("div", "channel-timing");
+    var quiet = quietFor(name);
+    var digest = digestFor(name);
+
+    var quietRow = el("div", "channel-option");
+    quietRow.appendChild(makeSwitch(name, quiet.enabled, "quiet hours", "data-quiet-enabled"));
+    var from = document.createElement("input");
+    from.className = "field-input time-input";
+    from.type = "time";
+    from.value = quiet.start;
+    from.setAttribute("data-quiet-start", name);
+    from.setAttribute("aria-label", name + " quiet hours start");
+    var to = document.createElement("input");
+    to.className = "field-input time-input";
+    to.type = "time";
+    to.value = quiet.end;
+    to.setAttribute("data-quiet-end", name);
+    to.setAttribute("aria-label", name + " quiet hours end");
+    quietRow.appendChild(from);
+    quietRow.appendChild(el("span", "channel-dash", "to"));
+    quietRow.appendChild(to);
+    block.appendChild(quietRow);
+    block.appendChild(note("during quiet hours a non critical alert waits and goes out as one message at the end. critical events still send."));
+
+    var digestRow = el("div", "channel-option");
+    digestRow.appendChild(makeSwitch(name, digest.enabled, "digest", "data-digest-enabled"));
+    var minutes = document.createElement("input");
+    minutes.className = "field-input number-input";
+    minutes.type = "number";
+    minutes.min = "5";
+    minutes.max = "1440";
+    minutes.step = "5";
+    minutes.value = digest.minutes;
+    minutes.setAttribute("data-digest-minutes", name);
+    minutes.setAttribute("aria-label", name + " digest minutes");
+    digestRow.appendChild(minutes);
+    digestRow.appendChild(el("span", "channel-dash", "minutes"));
+    block.appendChild(digestRow);
+    block.appendChild(note("a digest sends one message for each window instead of one message for each event. critical events are not held."));
+    return block;
+  }
+
   function channelCard(name) {
     var channel = cfg[name];
     var card = el("div", "channel-card");
@@ -198,6 +497,7 @@
     if (name === "push") {
       card.appendChild(note(pushCount + " browser subscription" + (pushCount === 1 ? "" : "s") + " saved. push works while this page is closed."));
       var pushRow = el("div", "alert-actions");
+
       var subscribe = el("button", "button button-quiet");
       subscribe.type = "button";
       subscribe.id = "subscribe-push";
@@ -266,6 +566,7 @@
       card.appendChild(webhookTest);
     }
 
+    card.appendChild(channelTiming(name === "push" ? "push" : name, name));
     card.appendChild(kindGrid(name, channel.kinds || []));
 
     var actions = el("div", "alert-actions");
@@ -303,8 +604,9 @@
     busy = true;
     var result = document.querySelector('[data-result="' + name + '"]');
     setResult(result, "saving...");
+    var enabledNode = document.querySelector('[data-enabled="' + name + '"]');
     var channel = {
-      enabled: Boolean(document.querySelector('[data-enabled="' + name + '"]') && document.querySelector('[data-enabled="' + name + '"]').checked),
+      enabled: Boolean(enabledNode && enabledNode.checked),
       kinds: checkedKinds(name),
     };
     var url = document.querySelector('[data-url="' + name + '"]');
@@ -317,16 +619,29 @@
       if (headerName) channel.headerName = headerName.value.trim();
       if (headerValue && headerValue.value) channel.headerValue = headerValue.value;
     }
-    var payload = { channels: {} };
+    var quietSwitch = document.querySelector('[data-quiet-enabled="' + name + '"]');
+    var digestSwitch = document.querySelector('[data-digest-enabled="' + name + '"]');
+    var quietStart = document.querySelector('[data-quiet-start="' + name + '"]');
+    var quietEnd = document.querySelector('[data-quiet-end="' + name + '"]');
+    var digestMinutes = document.querySelector('[data-digest-minutes="' + name + '"]');
+    var payload = { channels: {}, digests: {}, quietHours: {} };
     payload.channels[name] = channel;
+    payload.digests[name] = {
+      enabled: Boolean(digestSwitch && digestSwitch.checked),
+      minutes: Number(digestMinutes && digestMinutes.value),
+    };
+    payload.quietHours[name] = {
+      enabled: Boolean(quietSwitch && quietSwitch.checked),
+      start: quietStart ? quietStart.value : "22:00",
+      end: quietEnd ? quietEnd.value : "07:00",
+    };
     api("/api/config", payload)
-      .then(function (data) {
-        cfg = data.config;
-        pushCount = data.pushCount === undefined ? pushCount : data.pushCount;
-        renderChannels();
+      .then(function () {
+        return load();
+      })
+      .then(function () {
         var fresh = document.querySelector('[data-result="' + name + '"]');
         setResult(fresh, "saved.");
-        setStatus("saved. " + pushCount + " browser subscription" + (pushCount === 1 ? "" : "s") + ".");
       })
       .catch(function (error) {
         setResult(result, error.message || "save failed.");
@@ -416,15 +731,15 @@
   }
 
   function renderHistoryFilters() {
-    var services = [];
+    var names = [];
     var seen = {};
     history.forEach(function (item) {
       if (!item.service || seen[item.service]) return;
       seen[item.service] = true;
-      services.push({ value: item.service, label: item.service });
+      names.push({ value: item.service, label: item.service });
     });
-    services.sort(function (a, b) { return a.label.localeCompare(b.label); });
-    fillSelect(document.getElementById("history-service"), services, historyFilter.service, "all services");
+    names.sort(function (a, b) { return a.label.localeCompare(b.label); });
+    fillSelect(document.getElementById("history-service"), names, historyFilter.service, "all services");
     fillSelect(document.getElementById("history-kind"), kinds.map(function (item) {
       return { value: item.key, label: item.label };
     }), historyFilter.kind, "all kinds");
@@ -432,14 +747,32 @@
 
   function historyMatches(item) {
     var level = item.level || "info";
+    var status = item.status || "sent";
     if (historyFilter.level && level !== historyFilter.level) return false;
     if (historyFilter.service && item.service !== historyFilter.service) return false;
     if (historyFilter.kind && item.kind !== historyFilter.kind) return false;
+    if (historyFilter.status && status !== historyFilter.status) return false;
+    if (historyFilter.channel) {
+      var channels = item.channels || [];
+      var suppressed = (item.suppressed || []).map(function (entry) { return entry.channel; });
+      if (channels.indexOf(historyFilter.channel) < 0 && suppressed.indexOf(historyFilter.channel) < 0) return false;
+    }
+    if (historyFilter.since) {
+      var then = new Date(String(item.time || "").replace(" ", "T")).getTime();
+      var span = { "15m": 900000, "1h": 3600000, "6h": 21600000, "24h": 86400000, "7d": 604800000 }[historyFilter.since] || 0;
+      if (span && (!Number.isFinite(then) || Date.now() - then > span)) return false;
+    }
     if (historyFilter.search) {
-      var haystack = [item.service, item.message, item.kind, kindLabel(item.kind), level].join(" ").toLowerCase();
-      if (haystack.indexOf(historyFilter.search.toLowerCase()) < 0) return false;
+      var haystack = [item.service, item.message, item.kind, kindLabel(item.kind), level, status].join(" ");
+      (item.channels || []).forEach(function (name) { haystack += " " + name; });
+      (item.suppressed || []).forEach(function (entry) { haystack += " " + (entry.rule || "") + " " + (entry.reason || ""); });
+      if (haystack.toLowerCase().indexOf(historyFilter.search.toLowerCase()) < 0) return false;
     }
     return true;
+  }
+
+  function findRule(id) {
+    return rules.filter(function (rule) { return rule.id === id; })[0];
   }
 
   function renderHistory() {
@@ -447,13 +780,13 @@
     historyList.replaceChildren();
     var filtered = history.filter(historyMatches);
     if (!filtered.length) {
-      var empty = el("p", "alert-note");
-      empty.appendChild(text(history.length ? "no events match these filters." : "no events yet."));
-      historyList.appendChild(empty);
+      historyList.appendChild(el("p", "alert-note", history.length ? "no events match these filters." : "no events yet."));
       return;
     }
     filtered.forEach(function (item) {
+      var status = item.status || "sent";
       var row = el("article", "event-row");
+      row.setAttribute("data-status", status);
       var time = el("time", "event-time");
       time.dateTime = String(item.time || "");
       time.appendChild(text(localTime(item.time)));
@@ -469,14 +802,39 @@
       main.appendChild(level);
       main.appendChild(service);
       main.appendChild(message);
+      if (status !== "sent") main.appendChild(el("span", "event-status", status));
+
+      (item.suppressed || []).forEach(function (entry) {
+        var fold = el("p", "event-fold");
+        var words = (entry.folded > 1 ? entry.folded + " folded · " : "") +
+          (entry.criticalMuted ? "critical muted on purpose · " : "") +
+          "rule: " + (entry.rule || entry.ruleId || "rule");
+        if (entry.firstAt) words += " · first " + localTime(new Date(entry.firstAt).toISOString());
+        if (entry.lastAt) words += " · last " + localTime(new Date(entry.lastAt).toISOString());
+        if (entry.count) words += " · " + entry.count + " in window";
+        fold.appendChild(text(words));
+        if (entry.ruleId) {
+          var edit = el("button", "rule-link", "edit rule");
+          edit.type = "button";
+          edit.setAttribute("data-edit-rule", entry.ruleId);
+          fold.appendChild(edit);
+        }
+        main.appendChild(fold);
+      });
+
+      (item.queued || []).forEach(function (entry) {
+        var fold = el("p", "event-fold");
+        fold.appendChild(text("queued for " + entry.channel + " · " + entry.reason + (entry.at ? " · " + localTime(entry.at) : "")));
+        main.appendChild(fold);
+      });
+
       var channels = el("span", "event-channels");
       if (!item.channels || !item.channels.length) {
-        channels.appendChild(text("none"));
+        var suppressedChannels = (item.suppressed || []).map(function (entry) { return entry.channel; });
+        channels.appendChild(text(suppressedChannels.length ? "ignored " + suppressedChannels.join(", ") : "none"));
       } else {
         item.channels.forEach(function (name) {
-          var pill = el("span", "event-channel");
-          pill.appendChild(text(name));
-          channels.appendChild(pill);
+          channels.appendChild(el("span", "event-channel", name));
         });
       }
       row.appendChild(time);
@@ -512,8 +870,7 @@
     }
     active.forEach(function (item) {
       var row = el("div", "mute-row");
-      var name = el("strong", null, kindLabel(item.kind));
-      row.appendChild(name);
+      row.appendChild(el("strong", null, kindLabel(item.kind)));
       row.appendChild(text(" · " + item.channel + " until " + localTime(new Date(item.until).toISOString())));
       var clear = el("button", "button button-quiet", "clear");
       clear.type = "button";
@@ -608,14 +965,7 @@
       })
       .then(function (data) {
         if (!data) return;
-        history = data.history || [];
-        mutes = data.mutes || mutes;
-        maintenance = data.maintenance || maintenance;
-        pushCount = data.pushCount || 0;
-        renderHistoryFilters();
-        renderHistory();
-        renderMuteControls();
-        renderMaintenance();
+        apply(data);
         setStatus("signed in. " + pushCount + " browser subscription" + (pushCount === 1 ? "" : "s") + ".");
       })
       .catch(function () {
@@ -674,22 +1024,45 @@
   }
 
   document.addEventListener("click", function (event) {
-    var button = event.target && event.target.closest ? event.target.closest("[data-test]") : null;
-    if (!button) return;
-    event.preventDefault();
-    runTest(button.getAttribute("data-test"));
+    var target = event.target && event.target.closest ? event.target : null;
+    if (!target) return;
+    var test = target.closest("[data-test]");
+    if (test) {
+      event.preventDefault();
+      runTest(test.getAttribute("data-test"));
+      return;
+    }
+    var edit = target.closest("[data-edit-rule]");
+    if (edit) {
+      event.preventDefault();
+      var rule = findRule(edit.getAttribute("data-edit-rule"));
+      if (rule) {
+        fillRule(rule);
+        setResult(ruleResult, "editing " + (rule.label || rule.id) + ".");
+      } else {
+        setResult(ruleResult, "that rule was removed. the history row stays.");
+      }
+    }
   });
 
   var thresholdForm = document.getElementById("threshold-form");
   if (thresholdForm) thresholdForm.addEventListener("submit", saveThresholds);
 
+  var ruleForm = document.getElementById("rule-form");
+  if (ruleForm) ruleForm.addEventListener("submit", saveRule);
+  var ruleReset = document.getElementById("rule-reset");
+  if (ruleReset) ruleReset.addEventListener("click", function () { fillRule(null); });
+  var ruleDelete = document.getElementById("rule-delete");
+  if (ruleDelete) ruleDelete.addEventListener("click", deleteRule);
+
   var search = document.getElementById("history-search");
   if (search) search.addEventListener("input", function () { historyFilter.search = search.value; renderHistory(); });
-  ["history-level", "history-service", "history-kind"].forEach(function (id) {
+  ["history-level", "history-service", "history-kind", "history-channel", "history-status", "history-window"].forEach(function (id) {
     var node = document.getElementById(id);
     if (!node) return;
     node.addEventListener("change", function () {
-      historyFilter[id.replace("history-", "")] = node.value;
+      var key = id.replace("history-", "");
+      historyFilter[key === "window" ? "since" : key] = node.value;
       renderHistory();
     });
   });
@@ -713,5 +1086,6 @@
     });
   }
 
+  kindOptions(document.getElementById("rule-kind"), "any kind");
   load();
 })();

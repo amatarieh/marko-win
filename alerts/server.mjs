@@ -37,7 +37,6 @@ import {
 } from "../security.mjs";
 import { getServices } from "../shared/watch.mjs";
 import {
-  COOLDOWN_MS,
   EVENT_KINDS,
   EVENT_LABELS,
   EVENT_LEVELS,
@@ -52,11 +51,32 @@ import {
   maskUrl,
   normaliseConfig,
   publicChannelConfig,
-  shouldEmit,
   stateChanges,
   webhookBody,
-  eventKey,
 } from "./core.mjs";
+import {
+  CHANNELS,
+  CHANNEL_LABELS,
+  DEFAULT_RULES,
+  describeRule,
+  filterHistory,
+  foldedFields,
+  foldedMessage,
+  frequencyKey,
+  frequencyVerdict,
+  highestLevel,
+  newRuleId,
+  normaliseDigests,
+  normaliseQuietHours,
+  normaliseRule,
+  normaliseRules,
+  nextDigestAt,
+  quietWindow,
+  ruleMatches,
+  shouldSuppress,
+  sinceFrom,
+  suppressionCount,
+} from "./rules.mjs";
 import { loadVapid, sendPushAll } from "./push.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -66,7 +86,7 @@ const BIND = "127.0.0.1";
 const PORT = Number(process.env.MARKO_PORT) || 9035;
 const DATA = process.env.MARKO_ALERTS_DATA || join(ROOT, "data");
 const LOG_FILE = process.env.MARKO_LOG || join(ROOT, "alerts.log");
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const SESSION_MS = 30 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
@@ -137,10 +157,32 @@ function loadState() {
     flapping: data.flapping && typeof data.flapping === "object" ? data.flapping : {},
     uptimeMilestones: data.uptimeMilestones && typeof data.uptimeMilestones === "object" ? data.uptimeMilestones : {},
     knownClients: Array.isArray(data.knownClients) ? data.knownClients : [],
+    frequency: data.frequency && typeof data.frequency === "object" ? data.frequency : {},
+    summaries: data.summaries && typeof data.summaries === "object" ? data.summaries : {},
+    pending: {
+      push: Array.isArray(data.pending && data.pending.push) ? data.pending.push : [],
+      discord: Array.isArray(data.pending && data.pending.discord) ? data.pending.discord : [],
+      webhook: Array.isArray(data.pending && data.pending.webhook) ? data.pending.webhook : [],
+    },
+    nextDigest: data.nextDigest && typeof data.nextDigest === "object" ? data.nextDigest : {},
+    ruleStats: data.ruleStats && typeof data.ruleStats === "object" ? data.ruleStats : {},
+    delivery: data.delivery && typeof data.delivery === "object" ? data.delivery : {},
   };
 }
 
-let config = normaliseConfig(readJson(CONFIG_FILE, null) || defaultConfig());
+function loadConfig(raw) {
+  const base = normaliseConfig(raw || defaultConfig());
+  const source = raw && typeof raw === "object" ? raw : {};
+  return {
+    ...base,
+    rules: normaliseRules(source.rules === undefined ? DEFAULT_RULES : source.rules),
+    digests: normaliseDigests(source.digests),
+    quietHours: normaliseQuietHours(source.quietHours),
+    groupSeconds: Math.min(60, Math.max(0, Math.round(Number(source.groupSeconds ?? 10)) || 0)),
+  };
+}
+
+let config = loadConfig(readJson(CONFIG_FILE, null));
 let history = Array.isArray(readJson(HISTORY_FILE, [])) ? readJson(HISTORY_FILE, []) : [];
 let subscriptions = Array.isArray(readJson(SUBSCRIPTIONS_FILE, [])) ? readJson(SUBSCRIPTIONS_FILE, []) : [];
 let state = loadState();
@@ -155,7 +197,7 @@ function saveConfig() {
 }
 
 function saveHistory() {
-  history = history.slice(0, 200);
+  history = history.slice(0, 500);
   writeJson(HISTORY_FILE, history);
 }
 
@@ -417,6 +459,7 @@ function authFor(req) {
 }
 
 function refreshCookie(session, extra = {}) {
+  if (!session || !session.id) return { ...extra };
   return { "Set-Cookie": sessionCookie(session.id), ...extra };
 }
 
@@ -506,18 +549,19 @@ function maintenanceActive(now = Date.now()) {
   return Number(config.maintenance && config.maintenance.until) > now;
 }
 
-function wants(channel, event, options) {
-  if (options.noChannels) return false;
-  if (options.only) return options.only === channel;
-  if (!config.channels[channel].enabled) return false;
-  if (isMuted(channel, event.kind)) return false;
-  if (maintenanceActive() && event.level !== "critical") return false;
-  if (options.force) return true;
-  if (!config.channels[channel].kinds.includes(event.kind)) return false;
-  return true;
+function channelState(channel, event, options = {}) {
+  if (options.noChannels) return { send: false, reason: "internal" };
+  if (options.only) return options.only === channel ? { send: true, reason: "" } : { send: false, reason: "another channel" };
+  const selected = config.channels[channel];
+  if (!selected || !selected.enabled) return { send: false, reason: "channel off" };
+  if (isMuted(channel, event.kind)) return { send: false, reason: "muted" };
+  if (maintenanceActive() && event.level !== "critical") return { send: false, reason: "maintenance" };
+  if (options.force) return { send: true, reason: "" };
+  if (!selected.kinds.includes(event.kind)) return { send: false, reason: "kind off" };
+  return { send: true, reason: "" };
 }
 
-async function emitEvent(input, options = {}) {
+function makeEvent(input) {
   const level = LEVELS.includes(input.level) ? input.level : EVENT_LEVELS[input.kind] || "info";
   const fields = input.fields && typeof input.fields === "object" ? { ...input.fields } : {};
   const event = {
@@ -540,57 +584,379 @@ async function emitEvent(input, options = {}) {
   fields.level = event.level;
   fields["event id"] = event.id;
   fields["local time"] = localTimeText();
+  return event;
+}
 
-  if (!options.force) {
-    // A recovery is never held back by the five minute window: if a down
-    // message went out, its up message must follow it.
-    if (event.kind === "service_up") {
-      if (!state.downSeen[event.service]) return null;
-    } else if (!shouldEmit(event, state.lastSent, Date.now(), COOLDOWN_MS)) {
-      return null;
-    }
-    if (event.kind === "service_down") state.downSeen[event.service] = true;
-    if (event.kind === "service_up") delete state.downSeen[event.service];
-    state.lastSent[eventKey(event)] = Date.now();
-    saveState();
+/* ---------- frequency rules ---------- */
+
+function examineRules(event, channel, now) {
+  if (event.kind === "test") return [];
+  const out = [];
+  for (const rule of config.rules) {
+    if (!ruleMatches(rule, event, channel)) continue;
+    const key = frequencyKey(rule, event, channel);
+    const bucket = state.frequency[key] && typeof state.frequency[key] === "object" ? state.frequency[key] : {};
+    const verdict = frequencyVerdict({
+      stamps: Array.isArray(bucket.stamps) ? bucket.stamps : [],
+      lastDeliveredAt: Number(bucket.lastDeliveredAt) || 0,
+      maxCount: rule.maxCount,
+      windowMinutes: rule.windowMinutes,
+      cooldownMinutes: rule.cooldownMinutes,
+      now,
+    });
+    out.push({ rule, key, verdict });
   }
+  return out;
+}
 
-  const jobs = [];
-  if (wants("push", event, options)) {
-    jobs.push(sendPushAll(subscriptions, pushPayload(event), vapid)
-      .then((result) => ({
-        channel: "push",
+function noteOccurrence(check, now) {
+  const bucket = state.frequency[check.key] || {};
+  const windowMs = check.rule.windowMinutes * 60 * 1000;
+  const stamps = (Array.isArray(bucket.stamps) ? bucket.stamps : [])
+    .filter((stamp) => now - Number(stamp) < windowMs);
+  stamps.push(now);
+  bucket.stamps = stamps.slice(-200);
+  state.frequency[check.key] = bucket;
+}
+
+function noteAccepted(check, now) {
+  const bucket = state.frequency[check.key];
+  if (bucket) bucket.lastDeliveredAt = now;
+}
+
+function recordSuppression(check, event, channel, now) {
+  const rule = check.rule;
+  const stats = state.ruleStats[rule.id] || { suppressed: 0, summaries: 0, lastAt: 0 };
+  stats.suppressed = (Number(stats.suppressed) || 0) + 1;
+  stats.lastAt = now;
+  state.ruleStats[rule.id] = stats;
+
+  const bucketKey = `${channel}|${rule.id}|${event.kind}|${rule.perService ? event.service : "*"}`;
+  const bucket = state.summaries[bucketKey] || {
+    id: newRuleId(),
+    channel,
+    ruleId: rule.id,
+    ruleLabel: rule.label,
+    ruleText: describeRule(rule),
+    kind: event.kind,
+    level: event.level,
+    count: 0,
+    firstAt: now,
+    lastAt: now,
+    dueAt: now + rule.windowMinutes * 60 * 1000,
+    services: [],
+    summary: rule.summary,
+    critical: rule.critical,
+    criticalMuted: false,
+    maxCount: rule.maxCount,
+    windowMinutes: rule.windowMinutes,
+  };
+  bucket.count = (Number(bucket.count) || 0) + 1;
+  bucket.lastAt = now;
+  bucket.level = highestLevel([bucket.level, event.level]);
+  if (event.level === "critical" && rule.critical) bucket.criticalMuted = true;
+  if (!bucket.services.includes(event.service)) bucket.services = [...bucket.services, event.service].slice(-20);
+  state.summaries[bucketKey] = bucket;
+
+  return {
+    channel,
+    ruleId: rule.id,
+    rule: rule.label,
+    ruleText: describeRule(rule),
+    reason: check.verdict.reason,
+    count: check.verdict.count,
+    folded: bucket.count,
+    firstAt: bucket.firstAt,
+    lastAt: now,
+    summaryDueAt: bucket.dueAt,
+    criticalMuted: Boolean(rule.critical && event.level === "critical"),
+    windowMinutes: rule.windowMinutes,
+    maxCount: rule.maxCount,
+  };
+}
+
+function quietFor(channel, event, now) {
+  if (event.level === "critical") return { active: false, until: 0 };
+  return quietWindow(config.quietHours[channel], now);
+}
+
+function digestDue(channel, event, now) {
+  const digest = config.digests[channel];
+  if (!digest || !digest.enabled) return 0;
+  if (event.level === "critical") return 0;
+  const next = nextDigestAt(state.nextDigest[channel], digest.minutes, now);
+  state.nextDigest[channel] = next;
+  return next;
+}
+
+function enqueue(channel, event, dueAt, reason) {
+  const list = Array.isArray(state.pending[channel]) ? state.pending[channel] : [];
+  list.push({ id: event.id, dueAt, reason, event });
+  state.pending[channel] = list.slice(-200);
+}
+
+function noteDelivery(result) {
+  if (!result) return;
+  if (!state.delivery || typeof state.delivery !== "object") state.delivery = {};
+  if (result.ok) state.delivery[result.channel] = (Number(state.delivery[result.channel]) || 0) + 1;
+  else if (!result.skipped) state.delivery.failed = (Number(state.delivery.failed) || 0) + 1;
+}
+
+async function deliverEvent(event, channel) {
+  if (channel === "push") {
+    if (!subscriptions.length) return { channel, ok: false, skipped: true, status: 0, error: "no subscription" };
+    try {
+      const result = await sendPushAll(subscriptions, pushPayload(event), vapid);
+      return {
+        channel,
         ok: result.delivered > 0,
         removed: result.removed,
         failures: result.failures,
-        skipped: subscriptions.length === 0,
+        skipped: false,
         status: 0,
         error: result.failures ? `${result.failures} endpoint failures` : "",
-      }))
-      .catch(() => ({ channel: "push", ok: false, skipped: false, status: 0, error: "request failed" })));
+      };
+    } catch {
+      return { channel, ok: false, skipped: false, status: 0, error: "request failed" };
+    }
   }
-  if (wants("discord", event, options)) jobs.push(sendDiscord(event));
-  if (wants("webhook", event, options)) jobs.push(sendWebhook(event));
+  if (channel === "discord") return sendDiscord(event);
+  return sendWebhook(event);
+}
 
-  const results = await Promise.allSettled(jobs);
-  const delivered = [];
-  const failed = [];
-  let removed = 0;
-  for (const result of results) {
-    if (result.status !== "fulfilled") {
-      failed.push({ channel: "unknown", status: 0, error: "request failed" });
+// One message for a burst: a group, a digest or the end of quiet hours.
+function foldedEvent(events, reason) {
+  const kind = reason === "digest" || reason === "held" ? "alert_digest" : "alert_group";
+  const level = highestLevel(events.map((event) => event.level));
+  const first = events[0] || {};
+  const times = events.map((event) => String(event.time || "")).sort();
+  const verb = reason === "digest" ? "digested" : reason === "held" ? "held" : "grouped";
+  return makeEvent({
+    kind,
+    service: first.service || "alerts.marko.win",
+    state: reason,
+    level,
+    message: foldedMessage(events.length, reason === "digest" || reason === "held" ? reason : "grouped", events),
+    fields: foldedFields(events, {
+      count: String(events.length),
+      reason: verb,
+      first: times[0] || "",
+      last: times[times.length - 1] || "",
+    }),
+  });
+}
+
+let flushingQueues = false;
+
+async function flushQueues() {
+  if (flushingQueues) return;
+  flushingQueues = true;
+  try {
+    const now = Date.now();
+    for (const channel of CHANNELS) {
+      const list = Array.isArray(state.pending[channel]) ? state.pending[channel] : [];
+      if (!list.length) continue;
+      const due = list.filter((item) => Number(item.dueAt) <= now);
+      if (!due.length) continue;
+      state.pending[channel] = list.filter((item) => Number(item.dueAt) > now);
+      const reason = due[0].reason || "group";
+      const events = due.map((item) => item.event).filter(Boolean);
+      if (!events.length) {
+        saveState();
+        continue;
+      }
+      const sentEvent = events.length === 1 ? events[0] : foldedEvent(events, reason);
+      const result = await deliverEvent(sentEvent, channel);
+      noteDelivery(result);
+      const stamp = formatTime();
+      for (const item of due) {
+        const entry = history.find((row) => row.id === item.id);
+        if (!entry) continue;
+        const kept = Array.isArray(entry.channels) ? entry.channels : [];
+        if (result.ok && !kept.includes(channel)) entry.channels = [...kept, channel];
+        entry.deliveredAt = stamp;
+        if (events.length > 1) entry.groupedInto = sentEvent.id;
+        // A suppression on another channel stays visible after this one sends.
+        if (Array.isArray(entry.suppressed) && entry.suppressed.length) {
+          entry.status = "suppressed";
+        } else {
+          entry.status = result.ok ? (reason === "group" ? "grouped" : reason) : result.skipped ? "queued" : "failed";
+        }
+      }
+      if (events.length > 1) {
+        history.unshift(historyEntry(sentEvent, result.ok ? [channel] : [], {
+          status: reason === "group" ? "group" : reason,
+          folded: events.length,
+          foldOf: events.map((item) => item.id),
+          error: result.error || "",
+        }));
+      }
+      if (reason === "digest") state.nextDigest[channel] = 0;
+      saveHistory();
+      saveState();
+      log(`queue ${channel} ${reason} ${events.length} ${result.ok ? "sent" : "failed"}`);
+      if (!result.ok && !result.skipped) {
+        await emitEvent({
+          kind: "alert_delivery_failure",
+          service: result.channel,
+          state: "warn",
+          level: "warn",
+          message: `${result.channel} delivery failed${result.status ? ` with http ${result.status}` : ""}`,
+          fields: { channel: result.channel, "http code": result.status || "none", "event id": sentEvent.id },
+        }, { noChannels: true });
+      }
+    }
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const [key, bucket] of Object.entries(state.frequency)) {
+      const stamps = Array.isArray(bucket && bucket.stamps) ? bucket.stamps : [];
+      const newest = stamps.length ? Number(stamps[stamps.length - 1]) : 0;
+      if (!newest || newest < cutoff) delete state.frequency[key];
+    }
+  } catch {
+    log("queue flush failed");
+  } finally {
+    flushingQueues = false;
+  }
+}
+
+let flushingSummaries = false;
+
+async function flushSummaries() {
+  if (flushingSummaries) return;
+  flushingSummaries = true;
+  try {
+    const now = Date.now();
+    for (const [key, bucket] of Object.entries(state.summaries)) {
+      if (!bucket || Number(bucket.dueAt) > now) continue;
+      delete state.summaries[key];
+      saveState();
+      if (!bucket.summary) continue;
+      const channel = bucket.channel;
+      if (!config.channels[channel] || !config.channels[channel].enabled) continue;
+      if (isMuted(channel, bucket.kind)) continue;
+      if (maintenanceActive() && bucket.level !== "critical") continue;
+      const event = makeEvent({
+        kind: "alert_suppressed",
+        service: (bucket.services && bucket.services[0]) || "alerts.marko.win",
+        state: "suppressed",
+        level: bucket.level,
+        message: `${bucket.count} ${EVENT_LABELS[bucket.kind] || bucket.kind} alerts ignored for frequency`,
+        fields: {
+          rule: bucket.ruleLabel || bucket.ruleId,
+          count: String(bucket.count),
+          kind: EVENT_LABELS[bucket.kind] || bucket.kind,
+          channel,
+          first: formatTime(new Date(Number(bucket.firstAt) || now)),
+          last: formatTime(new Date(Number(bucket.lastAt) || now)),
+          window: `${bucket.windowMinutes} minutes`,
+          allowed: `${bucket.maxCount}`,
+          services: (bucket.services || []).slice(0, 6).join(", "),
+          ...(bucket.criticalMuted ? { critical: "muted on purpose" } : {}),
+        },
+      });
+      const result = await deliverEvent(event, channel);
+      noteDelivery(result);
+      history.unshift(historyEntry(event, result.ok ? [channel] : [], {
+        status: "summary",
+        suppressed: [{
+          channel,
+          ruleId: bucket.ruleId,
+          rule: bucket.ruleLabel,
+          ruleText: bucket.ruleText,
+          reason: "count",
+          count: bucket.count,
+          firstAt: bucket.firstAt,
+          lastAt: bucket.lastAt,
+          criticalMuted: Boolean(bucket.criticalMuted),
+        }],
+        error: result.error || "",
+      }));
+      const stats = state.ruleStats[bucket.ruleId] || { suppressed: 0, summaries: 0, lastAt: 0 };
+      stats.summaries = (Number(stats.summaries) || 0) + 1;
+      state.ruleStats[bucket.ruleId] = stats;
+      saveHistory();
+      saveState();
+      log(`summary ${channel} ${bucket.count} suppressed ${bucket.kind}`);
+    }
+  } catch {
+    log("summary flush failed");
+  } finally {
+    flushingSummaries = false;
+  }
+}
+
+async function emitEvent(input, options = {}) {
+  const event = makeEvent(input);
+  const now = Date.now();
+  const suppressed = [];
+  const queued = [];
+  const blocked = [];
+  const sent = [];
+  const jobs = [];
+
+  if (event.kind === "service_down" && !options.force) state.downSeen[event.service] = true;
+  if (event.kind === "service_up" && !options.force && !state.downSeen[event.service]) return null;
+
+  for (const channel of CHANNELS) {
+    const gate = channelState(channel, event, options);
+    if (!gate.send) {
+      blocked.push({ channel, reason: gate.reason });
       continue;
     }
-    const value = result.value;
-    if (value.ok) delivered.push(value.channel);
-    else if (!value.skipped) failed.push({ channel: value.channel, status: value.status || 0, error: value.error || "" });
-    removed += Number(value.removed) || 0;
+    const checks = examineRules(event, channel, now);
+    const suppressors = checks.filter((check) => shouldSuppress(check.rule, event, check.verdict));
+    for (const check of checks) noteOccurrence(check, now);
+    if (suppressors.length) {
+      for (const check of suppressors) suppressed.push(recordSuppression(check, event, channel, now));
+      continue;
+    }
+    for (const check of checks) noteAccepted(check, now);
+    if (options.instant) {
+      jobs.push({ channel, event });
+      continue;
+    }
+    const quiet = quietFor(channel, event, now);
+    if (quiet.active) {
+      enqueue(channel, event, quiet.until, "held");
+      queued.push({ channel, reason: "quiet hours", at: formatTime(new Date(quiet.until)) });
+      continue;
+    }
+    const digestAt = digestDue(channel, event, now);
+    if (digestAt) {
+      enqueue(channel, event, digestAt, "digest");
+      queued.push({ channel, reason: "digest", at: formatTime(new Date(digestAt)) });
+      continue;
+    }
+    const groupAt = now + config.groupSeconds * 1000;
+    enqueue(channel, event, groupAt, "group");
+    queued.push({ channel, reason: "group", at: formatTime(new Date(groupAt)) });
   }
 
-  const entry = historyEntry(event, delivered);
+  const failed = [];
+  let removed = 0;
+  if (jobs.length) {
+    const results = await Promise.allSettled(jobs.map((job) => deliverEvent(job.event, job.channel)));
+    for (const result of results) {
+      if (result.status !== "fulfilled") {
+        failed.push({ channel: "unknown", status: 0, error: "request failed" });
+        continue;
+      }
+      const value = result.value;
+      noteDelivery(value);
+      if (value.ok) sent.push(value.channel);
+      else if (!value.skipped) failed.push({ channel: value.channel, status: value.status || 0, error: value.error || "" });
+      removed += Number(value.removed) || 0;
+    }
+  }
+
+  if (event.kind === "service_up" && !options.force) delete state.downSeen[event.service];
+
+  const status = sent.length ? "sent" : suppressed.length ? "suppressed" : queued.length ? "queued" : "blocked";
+  const entry = historyEntry(event, sent, { status, suppressed, queued, blocked });
   history.unshift(entry);
   saveHistory();
-  log(`event ${event.kind} level=${event.level} ${event.service} channels=${delivered.join(",") || "none"}`);
+  saveState();
+  log(`event ${event.kind} level=${event.level} ${event.service} status=${status} sent=${sent.join(",") || "none"} suppressed=${suppressed.length}`);
 
   for (const failure of failed) {
     const kind = failure.channel === "webhook" && failure.status >= 500
@@ -1119,7 +1485,83 @@ function sampleCpu() {
 
 /* ---------- API ---------- */
 
+const SERVICE_LABELS = {
+  github: "github api",
+  markowin: "marko.win",
+  api: "api.marko.win",
+  status: "status.marko.win",
+  tester: "tester.marko.win",
+  alerts: "alerts.marko.win",
+};
+
+function serviceRows() {
+  return Object.entries(state.serviceStates || {}).map(([key, value]) => ({
+    key,
+    name: SERVICE_LABELS[key] || key,
+    state: String(value || "unknown"),
+  }));
+}
+
+function ruleRows() {
+  return config.rules.map((rule) => {
+    const stats = state.ruleStats[rule.id] || {};
+    return {
+      ...rule,
+      text: describeRule(rule),
+      suppressed: Number(stats.suppressed) || 0,
+      summaries: Number(stats.summaries) || 0,
+      lastSuppressedAt: Number(stats.lastAt) || 0,
+    };
+  });
+}
+
+function recentSuppressions(limit = 8) {
+  const out = [];
+  for (const entry of history) {
+    if (!Array.isArray(entry.suppressed) || !entry.suppressed.length) continue;
+    if (entry.status === "summary") continue;
+    for (const item of entry.suppressed) {
+      out.push({
+        id: entry.id,
+        time: entry.time,
+        kind: entry.kind,
+        level: entry.level,
+        service: entry.service,
+        message: entry.message,
+        channel: item.channel,
+        ruleId: item.ruleId,
+        rule: item.rule,
+        ruleText: item.ruleText,
+        reason: item.reason,
+        count: item.count,
+        folded: item.folded,
+        criticalMuted: Boolean(item.criticalMuted),
+      });
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
+function queueCounts() {
+  return Object.fromEntries(CHANNELS.map((channel) => [channel, (state.pending[channel] || []).length]));
+}
+
+function openAlerts() {
+  return serviceRows().filter((row) => row.state !== "up").length;
+}
+
+function digestRows() {
+  return CHANNELS.map((channel) => ({
+    channel,
+    label: CHANNEL_LABELS[channel],
+    ...config.digests[channel],
+    nextAt: Number(state.nextDigest[channel]) || 0,
+  }));
+}
+
 function overview(session) {
+  const now = Date.now();
   return {
     ok: true,
     csrf: session.csrf,
@@ -1129,9 +1571,21 @@ function overview(session) {
     mutes: config.mutes,
     maintenance: config.maintenance,
     eventKinds: EVENT_KINDS.map((kind) => ({ key: kind, label: EVENT_LABELS[kind], level: EVENT_LEVELS[kind] })),
-    history: history.slice(0, 200).map(publicEvent),
+    history: history.slice(0, 500).map(publicEvent),
     pushCount: subscriptions.length,
     vapidPublicKey: vapid.publicKey,
+    rules: ruleRows(),
+    digests: digestRows(),
+    quietHours: config.quietHours,
+    groupSeconds: config.groupSeconds,
+    services: serviceRows(),
+    openAlerts: openAlerts(),
+    delivery: { ...state.delivery },
+    queued: queueCounts(),
+    pendingSummary: Object.keys(state.summaries).length,
+    recentSuppressions: recentSuppressions(),
+    suppressed24h: suppressionCount(history, now - 24 * 60 * 60 * 1000),
+    channels: CHANNEL_LABELS,
     now: formatTime(),
   };
 }
@@ -1175,8 +1629,24 @@ async function saveChannelConfig(payload) {
   if (input.maintenance && typeof input.maintenance === "object") {
     next.maintenance = { ...next.maintenance, ...input.maintenance };
   }
+  if (input.digests && typeof input.digests === "object") {
+    const wanted = input.digests;
+    for (const channel of CHANNELS) {
+      if (!wanted[channel] || typeof wanted[channel] !== "object") continue;
+      next.digests[channel] = { ...next.digests[channel], ...wanted[channel] };
+    }
+    state.nextDigest = {};
+  }
+  if (input.quietHours && typeof input.quietHours === "object") {
+    const wanted = input.quietHours;
+    for (const channel of CHANNELS) {
+      if (!wanted[channel] || typeof wanted[channel] !== "object") continue;
+      next.quietHours[channel] = { ...next.quietHours[channel], ...wanted[channel] };
+    }
+  }
+  if (input.groupSeconds !== undefined) next.groupSeconds = input.groupSeconds;
 
-  config = normaliseConfig(next);
+  config = loadConfig(next);
   saveConfig();
   diskBaseline = false;
   memoryBaseline = false;
@@ -1185,6 +1655,85 @@ async function saveChannelConfig(payload) {
   cpuAlerted = false;
   saveState();
   return config;
+}
+
+function saveRule(payload) {
+  const input = payload && typeof payload === "object" ? payload : {};
+  const incoming = normaliseRule(input);
+  const rules = config.rules.map((rule) => ({ ...rule }));
+  const index = rules.findIndex((rule) => rule.id === incoming.id);
+  if (index >= 0) rules[index] = incoming;
+  else {
+    if (rules.length >= 40) throw new Error("there are too many rules. remove one first.");
+    rules.push(incoming);
+  }
+  config = loadConfig({ ...config, rules });
+  saveConfig();
+  return incoming;
+}
+
+function deleteRule(id) {
+  const text = String(id || "").trim();
+  if (!text) throw new Error("the rule id is missing.");
+  const rules = config.rules.filter((rule) => rule.id !== text);
+  if (rules.length === config.rules.length) throw new Error("no rule has that id.");
+  config = loadConfig({ ...config, rules });
+  saveConfig();
+  if (state.ruleStats[text]) {
+    delete state.ruleStats[text];
+    saveState();
+  }
+  return true;
+}
+
+function publicRules() {
+  return {
+    ok: true,
+    channels: CHANNELS,
+    rules: ruleRows(),
+    digests: digestRows(),
+    quietHours: config.quietHours,
+    groupSeconds: config.groupSeconds,
+  };
+}
+
+function publicOverview() {
+  const now = Date.now();
+  return {
+    ok: true,
+    services: serviceRows(),
+    openAlerts: openAlerts(),
+    delivery: { ...state.delivery },
+    queued: queueCounts(),
+    pendingSummaries: Object.keys(state.summaries).length,
+    suppressed24h: suppressionCount(history, now - 24 * 60 * 60 * 1000),
+    recentSuppressions: recentSuppressions(8),
+    rules: ruleRows().filter((rule) => rule.enabled).map((rule) => ({
+      id: rule.id,
+      label: rule.label,
+      text: rule.text,
+      suppressed: rule.suppressed,
+      summaries: rule.summaries,
+      critical: rule.critical,
+    })),
+    digests: digestRows(),
+    quietHours: config.quietHours,
+    groupSeconds: config.groupSeconds,
+    channels: CHANNEL_LABELS,
+    checkedAt: formatTime(),
+  };
+}
+
+function historyFilters(req) {
+  return {
+    kind: queryValue(req, "kind") || "",
+    level: queryValue(req, "level") || "",
+    channel: queryValue(req, "channel") || "",
+    status: queryValue(req, "status") || "",
+    service: queryValue(req, "service") || "",
+    search: (queryValue(req, "q") || "").slice(0, 80),
+    since: sinceFrom(queryValue(req, "since"), Date.now()),
+  };
 }
 
 function validSubscription(value) {
@@ -1252,18 +1801,39 @@ async function handler(req, res) {
           port: PORT,
           latestEvent: publicEvent(history[0]),
           pushCount: subscriptions.length,
+          openAlerts: openAlerts(),
+          suppressed24h: suppressionCount(history, Date.now() - 24 * 60 * 60 * 1000),
+          rules: config.rules.filter((rule) => rule.enabled).length,
+          queued: queueCounts(),
         },
       });
       return;
     }
     if (path === "/api/public/channels") {
-      sendJson(res, 200, { ok: true, channels: publicChannelConfig(config) });
+      sendJson(res, 200, { ok: true, channels: publicChannelConfig(config), digests: digestRows(), quietHours: config.quietHours });
+      return;
+    }
+    if (path === "/api/public/rules") {
+      sendJson(res, 200, publicRules());
+      return;
+    }
+    if (path === "/api/public/overview") {
+      sendJson(res, 200, publicOverview());
+      return;
+    }
+    if (path === "/api/public/history") {
+      const raw = queryValue(req, "limit");
+      const limit = raw === null ? 200 : Math.min(500, Math.max(1, Number.parseInt(raw, 10) || 200));
+      const filters = historyFilters(req);
+      const events = filterHistory(history, filters, limit).map(publicEvent);
+      sendJson(res, 200, { ok: true, count: events.length, filters, events });
       return;
     }
     if (path === "/api/public/events") {
       const raw = queryValue(req, "limit");
-      const limit = raw === null ? 20 : Math.min(200, Math.max(1, Number.parseInt(raw, 10) || 20));
-      const events = history.slice(0, limit).map(publicEvent);
+      const limit = raw === null ? 20 : Math.min(500, Math.max(1, Number.parseInt(raw, 10) || 20));
+      const filters = historyFilters(req);
+      const events = filterHistory(history, filters, limit).map(publicEvent);
       sendJson(res, 200, { ok: true, count: events.length, events });
       return;
     }
@@ -1366,7 +1936,7 @@ async function handler(req, res) {
       service: "alerts.marko.win",
       state: "test",
       message: "api test event",
-    }, { force: true, only: channel || undefined });
+    }, { force: true, instant: true, only: channel || undefined });
     sendJson(res, 200, {
       ok: true,
       channels: entry ? entry.channels : [],
@@ -1432,7 +2002,10 @@ async function handler(req, res) {
   }
 
   const session = authFor(req);
-  const inboundSecret = path === "/api/inbound" ? String(req.headers["x-alerts-inbound"] || "") : "";
+  // The inbound secret opens the inbound route and the rule routes, so a
+  // machine can add a rule without the page session. The compare is constant
+  // time and the value is never logged or returned.
+  const inboundSecret = String(req.headers["x-alerts-inbound"] || "");
   const secretOk = Boolean(inboundSecret) && sameToken(inboundSecret, INBOUND_TOKEN);
   if (!session && !secretOk) {
     sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "sign in first." } });
@@ -1463,6 +2036,30 @@ async function handler(req, res) {
       sendJson(res, 200, { ok: true, config: publicChannelConfig(config), thresholds: config.thresholds, mutes: config.mutes, maintenance: config.maintenance }, refreshCookie(session));
     } catch (error) {
       sendJson(res, 400, { ok: false, error: { code: "bad_config", message: String(error.message || "the request was refused.").toLowerCase() } }, refreshCookie(session));
+    }
+    return;
+  }
+
+  if (path === "/api/rules") {
+    try {
+      const rule = saveRule(payload && payload.rule ? payload.rule : payload);
+      sendJson(res, 200, {
+        ok: true,
+        rule: ruleRows().find((item) => item.id === rule.id) || rule,
+        rules: ruleRows(),
+      }, session ? refreshCookie(session) : {});
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: { code: "bad_rule", message: String(error.message || "the request was refused.").toLowerCase() } }, session ? refreshCookie(session) : {});
+    }
+    return;
+  }
+
+  if (path === "/api/rules/delete") {
+    try {
+      deleteRule(payload && payload.id);
+      sendJson(res, 200, { ok: true, rules: ruleRows() }, session ? refreshCookie(session) : {});
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: { code: "bad_rule", message: String(error.message || "the request was refused.").toLowerCase() } }, session ? refreshCookie(session) : {});
     }
     return;
   }
@@ -1498,10 +2095,21 @@ async function handler(req, res) {
       message: String((payload && payload.message) || "an inbound alert was received").slice(0, 1000),
       fields: payload && payload.fields && typeof payload.fields === "object" ? payload.fields : {},
     });
+    const status = entry ? entry.status || "none" : "none";
+    const suppressed = entry && Array.isArray(entry.suppressed) ? entry.suppressed : [];
+    const queued = entry && Array.isArray(entry.queued) ? entry.queued : [];
+    let message = "sent";
+    if (status === "suppressed") message = `ignored for frequency by ${suppressed.map((item) => item.rule).join(", ")}`;
+    else if (status === "queued") message = `queued for ${queued.map((item) => `${item.channel} ${item.reason}`).join(", ")}`;
+    else if (status === "blocked") message = "recorded without a channel";
     sendJson(res, 200, {
       ok: true,
+      status,
+      id: entry ? entry.id : null,
       channels: entry ? entry.channels : [],
-      message: entry && entry.channels.length ? `sent to ${entry.channels.join(", ")}` : "recorded without a channel",
+      suppressed,
+      queued,
+      message,
     }, session ? refreshCookie(session) : {});
     return;
   }
@@ -1517,7 +2125,7 @@ async function handler(req, res) {
       service: "alerts.marko.win",
       state: "test",
       message: "manual test from the alerts page",
-    }, { force: true, only: channel || undefined });
+    }, { force: true, instant: true, only: channel || undefined });
     sendJson(res, 200, {
       ok: true,
       channels: entry ? entry.channels : [],
@@ -1564,7 +2172,7 @@ server.listen(PORT, BIND, () => {
       level: "info",
       message: `server booted at ${localTimeText()}`,
       fields: { "last check": localTimeText(), uptime: "0 s" },
-    }, { force: true });
+    }, { force: true, instant: true });
   }, 2000);
   setTimeout(() => pollServices(true), 3000);
   setTimeout(() => pollPids(true), 2500);
@@ -1577,4 +2185,7 @@ server.listen(PORT, BIND, () => {
   setInterval(() => pollDisk(), 60000);
   setInterval(() => pollHealth(), 15000);
   setInterval(sampleCpu, 5000);
+  setInterval(() => { void flushQueues(); }, 5000);
+  setInterval(() => { void flushSummaries(); }, 5000);
+  setTimeout(() => { void flushQueues(); void flushSummaries(); }, 8000);
 });

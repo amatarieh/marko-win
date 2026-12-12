@@ -93,6 +93,9 @@ const EVENT_META_SOURCE = {
   inbound_alert: ["inbound alert", "info"],
   server_offline: ["server offline", "critical"],
   server_online: ["server online", "info"],
+  alert_group: ["alert group", "warn"],
+  alert_digest: ["alert digest", "info"],
+  alert_suppressed: ["alert suppressed", "warn"],
   test: ["test", "info"],
 };
 
@@ -466,8 +469,8 @@ export function webhookBody(event, options = {}) {
   };
 }
 
-export function historyEntry(event, channels) {
-  return {
+export function historyEntry(event, channels, extra = {}) {
+  const base = {
     id: event.id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     time: event.time || formatTime(),
     kind: event.kind,
@@ -477,5 +480,8 @@ export function historyEntry(event, channels) {
     message: event.message || "",
     channels: Array.isArray(channels) ? channels : [],
     fields: event.fields && typeof event.fields === "object" ? event.fields : {},
+    status: Array.isArray(channels) && channels.length ? "sent" : "none",
   };
+  const more = extra && typeof extra === "object" ? extra : {};
+  return { ...base, ...more, channels: Array.isArray(channels) ? channels : [] };
 }
