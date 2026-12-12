@@ -27,6 +27,7 @@
     process: "the windows service behind this site",
     uptime: "how long this node process has run",
     "latest event": "the most recent alert event",
+    product: "the product name this service runs",
     route: "a route this api serves",
   };
 

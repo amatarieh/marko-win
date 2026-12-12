@@ -1,8 +1,8 @@
 // Service checks for the status page (port 9022 only).
 //
-// The two services are fixed in this file because each one needs its own
+// The fixed services are listed in this file because each one needs its own
 // check. Extra entries may still be added in apis.json; they are checked with a
-// plain GET and shown after the fixed two.
+// plain GET and shown after the fixed rows.
 //
 // Rules:
 // - Every check is a live call with a 3 second timeout. Nothing is guessed.
@@ -46,6 +46,14 @@ const FIXED = [
     url: "https://marko.win/",
     link: "https://marko.win/",
     note: "the public site on this machine.",
+  },
+  {
+    key: "notes",
+    name: "notes",
+    check: "http",
+    url: "http://127.0.0.1:9040/health",
+    link: "https://notes.marko.win/",
+    note: "slate: the board tool at notes.marko.win, on port 9040.",
   },
 ];
 

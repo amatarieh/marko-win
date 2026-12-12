@@ -1,6 +1,6 @@
-# marko.win / api.marko.win / status.marko.win / tester.marko.win / alerts.marko.win
+# marko.win / api.marko.win / status.marko.win / tester.marko.win / alerts.marko.win / notes.marko.win
 
-Five sites, five Node processes, five Windows services. No build step, no
+Six sites, six Node processes, six Windows services. No build step, no
 framework, no npm dependencies.
 
 | Service | Port | Host | What it serves |
@@ -10,6 +10,7 @@ framework, no npm dependencies.
 | `markoStatus` | 9025 | status.marko.win | The live status page |
 | `markoTester` | 9030 | tester.marko.win | The password-protected test panel |
 | `markoAlerts` | 9035 | alerts.marko.win | Push, Discord and webhook alerts |
+| `markoNotes` | 9040 | notes.marko.win | Slate: boards, lists and cards for one person |
 
 Each service has its own process, port, log file, environment and automatic
 restart. A crash or a stop in one does not stop another. Every process listens
@@ -23,6 +24,7 @@ browser -> api.marko.win:9022      /, /docs, /v1/*
 browser -> status.marko.win:9025   /, /v1/status, /v1/services/<key>
 browser -> tester.marko.win:9030   /, /login, /api/force, /api/clear, /api/logout
 browser -> alerts.marko.win:9035   /, /login, /api/overview, /api/config, /api/rules, /api/rules/delete, /api/subscribe, /api/inbound, /api/test, /api/test-all
+browser -> notes.marko.win:9040    /, /health, /api/login, /api/state, /api/boards, /api/lists, /api/cards, /api/search, /api/filter, /api/export, /api/import
 ```
 
 The status service checks the public names:
@@ -31,6 +33,8 @@ The status service checks the public names:
 | --- | --- |
 | github api | `https://api.marko.win/v1/github/repos` |
 | marko.win | `https://marko.win/` |
+| notes | `https://notes.marko.win/health` |
+| alerts | `https://alerts.marko.win/` |
 
 It has no access to the other processes' memory. If one process stops, its row
 turns down while the status page itself keeps serving.
@@ -243,6 +247,7 @@ Do not use `nssm restart`: it can leave a service in `Stop Pending`. Use
 | markoStatus | `MARKO_ROLE=status`, `MARKO_PORT=9025`, `MARKO_LOG=...\status.log`, `MARKO_DATA_DIR=...\data` |
 | markoTester | `MARKO_PORT=9030`, `MARKO_LOG=...\tester.log`, `MARKO_DATA_DIR=...\data`, `MARKO_TESTER_DATA=C:\ProgramData\marko-win\tester` |
 | markoAlerts | `MARKO_PORT=9035`, `MARKO_LOG=...\alerts.log`, `MARKO_DATA_DIR=...\data`, `MARKO_ALERTS_DATA=C:\ProgramData\marko-win\alerts` |
+| markoNotes | `MARKO_PORT=9040`, `MARKO_LOG=...\notes.log`, `MARKO_DATA_DIR=...\data`, `MARKO_NOTES_DATA=C:\ProgramData\marko-win\notes` |
 
 `MARKO_GITHUB_TOKEN` is optional and machine-wide. It is read by the API
 process only, never written to disk or returned in a response. Copy
@@ -300,6 +305,7 @@ blobs checked.
 | `C:\ProgramData\marko-win\logs\status.log` | markoStatus |
 | `C:\ProgramData\marko-win\logs\tester.log` | markoTester |
 | `C:\ProgramData\marko-win\logs\alerts.log` | markoAlerts |
+| `C:\ProgramData\marko-win\logs\notes.log` | markoNotes |
 | `*-stdout.log` | nssm, crash text only |
 
 Each process rotates its own log at 256 KiB and keeps one older copy.
@@ -321,8 +327,54 @@ when a public route is being changed independently:
 (Invoke-WebRequest http://127.0.0.1:9025/ -Headers @{Host='status.marko.win'} -UseBasicParsing).StatusCode
 ```
 
+Repeat for `markoAlerts` and `markoNotes`.
+
 For an automatic restart check, end the service's `node.exe` process. nssm
 starts it again and the port answers within a few seconds.
+
+## Slate at notes.marko.win
+
+`markoNotes` serves Slate, a board tool for one person, on port 9040. Boards
+hold ordered lists, lists hold ordered cards, and every change is saved on the
+server. One account only; there is no registration and no sign-up page. The
+controls are listed in [`notes/SECURITY.md`](notes/SECURITY.md).
+
+The code is `notes/core.mjs` (data, order, search, export), `notes/app.mjs`
+(routes, sessions, checks), `notes/server.mjs` (start up), and `notes/app.js`
+with `notes/notes.css` for the page.
+
+Runtime files live in `C:\ProgramData\marko-win\notes` and are never in the
+repository:
+
+| File | What it is |
+| --- | --- |
+| `notes.json` | boards, lists, cards, labels and the activity log |
+| `login.json` | the salted scrypt record for the one account |
+| `session-secret` | the HMAC key for the session cookie, made on first run |
+| `notes.log` | the service log, rotated at 256 KiB |
+
+Create or replace the login record with the password in an environment
+variable, so it never reaches the repository or the shell history:
+
+```powershell
+$env:MARKO_NOTES_PASSWORD = '<the password>'
+node tools/make-notes-login.mjs
+Remove-Item Env:\MARKO_NOTES_PASSWORD
+```
+
+Then install the service once, as Administrator:
+
+```powershell
+.\install-notes.ps1
+```
+
+The script copies nothing secret. It refuses to install when `login.json` is
+missing, gives `LocalService` modify on the data folder and read on the login
+record, starts `markoNotes` and checks `http://127.0.0.1:9040/health`.
+
+Back up one board from the page with export, or copy `notes.json`. The import
+route reads the export file and gives every object a fresh id, so the same file
+can be imported twice.
 
 ## Cloudflare
 
@@ -335,6 +387,16 @@ The tunnel stays on this machine. The routes are:
 | status.marko.win | `http://localhost:9025` |
 | tester.marko.win | `http://localhost:9030` |
 | alerts.marko.win | `http://localhost:9035` |
+| notes.marko.win | `http://localhost:9040` |
+
+The notes route needs one entry in the tunnel configuration: public hostname
+`notes.marko.win` to `http://localhost:9040`, plus a proxied DNS record. This
+tunnel is started from a token (`cloudflared tunnel run --token-file`), so its
+ingress list is held by Cloudflare and not by a local `config.yml`. Add or check
+the rule in the Cloudflare dashboard under Zero Trust, Networks, Tunnels, then
+the tunnel configuration. The DNS target is
+`c163e80c-e40e-473e-9e55-8dcb51b6c67d.cfargotunnel.com`. Do not touch the five
+rows above.
 
 The status route must point to 9025. If it still points to 9022, the API
 process answers `421` for the status host and the public status page is down

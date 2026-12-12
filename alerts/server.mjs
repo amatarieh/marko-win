@@ -997,6 +997,7 @@ const PUBLIC_CHECKS = [
   { key: "status", name: SERVICE_NAMES.status, url: "https://status.marko.win/health" },
   { key: "tester", name: SERVICE_NAMES.tester, url: "https://tester.marko.win/health" },
   { key: "alerts", name: SERVICE_NAMES.alerts, url: "https://alerts.marko.win/health" },
+  { key: "notes", name: SERVICE_NAMES.notes, url: "https://notes.marko.win/health" },
 ];
 
 async function checkPublic(service) {
@@ -1214,7 +1215,7 @@ let pidPolling = false;
 let pidWarned = false;
 
 function portScript() {
-  return "Get-NetTCPConnection -State Listen -LocalPort 8080,9022,9025,9030,9035 -ErrorAction SilentlyContinue | Select-Object LocalPort,OwningProcess | ConvertTo-Json -Compress";
+  return "Get-NetTCPConnection -State Listen -LocalPort 8080,9022,9025,9030,9035,9040 -ErrorAction SilentlyContinue | Select-Object LocalPort,OwningProcess | ConvertTo-Json -Compress";
 }
 
 async function readPorts() {
@@ -1496,6 +1497,7 @@ const SERVICE_LABELS = {
   status: "status.marko.win",
   tester: "tester.marko.win",
   alerts: "alerts.marko.win",
+  notes: "notes.marko.win",
 };
 
 function serviceRows() {

@@ -113,6 +113,7 @@ export const SERVICE_NAMES = {
   status: "status.marko.win",
   tester: "tester.marko.win",
   alerts: "alerts.marko.win",
+  notes: "notes.marko.win",
 };
 
 export const SERVICE_PORTS = {
@@ -121,6 +122,7 @@ export const SERVICE_PORTS = {
   status: 9025,
   tester: 9030,
   alerts: 9035,
+  notes: 9040,
 };
 
 export const DEFAULT_THRESHOLDS = {

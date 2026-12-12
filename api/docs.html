@@ -61,6 +61,28 @@
       </section>
 
       <section class="docs-section">
+        <h2 class="docs-h2">notes</h2>
+        <p class="docs-p">slate, the board tool at <a href="https://notes.marko.win">notes.marko.win</a>. one account, no sign-up, no registration route. the api is served by the notes host itself, not through api.marko.win, and every data route needs the signed session cookie and, on a write, the CSRF token from <code>/api/state</code>.</p>
+        <ul class="docs-routes">
+          <li class="docs-route"><code>GET /health</code><span>the service name and product, for the status and alert checks</span></li>
+          <li class="docs-route"><code>POST /api/login</code><span>the one account; rate limited per address and locked per account</span></li>
+          <li class="docs-route"><code>POST /api/logout</code><span>kills the session on the server and clears the cookie</span></li>
+          <li class="docs-route"><code>GET /api/state</code><span>boards, lists, cards, labels and activity, plus the CSRF token</span></li>
+          <li class="docs-route"><code>GET /api/search?q=</code><span>titles, descriptions, labels and comments; <code>&amp;archived=1</code> adds archived cards</span></li>
+          <li class="docs-route"><code>GET /api/filter?board=&amp;view=</code><span>all, overdue, due-soon, has-checklist, archived or <code>label:&lt;id&gt;</code></span></li>
+          <li class="docs-route"><code>GET /api/export?board=</code><span>one board as a JSON file</span></li>
+          <li class="docs-route"><code>GET /api/activity?board=&amp;limit=</code><span>the activity log for one board or the whole account</span></li>
+          <li class="docs-route"><code>POST /api/boards</code><span>a board; <code>PATCH /api/boards/&lt;id&gt;</code> renames it</span></li>
+          <li class="docs-route"><code>POST /api/boards/&lt;id&gt;/lists</code><span>a list; <code>PATCH /api/lists/&lt;id&gt;</code> renames or archives it</span></li>
+          <li class="docs-route"><code>POST /api/lists/&lt;id&gt;/cards</code><span>a card; <code>PATCH /api/cards/&lt;id&gt;</code> changes title, description, labels, checklist, due date or archive</span></li>
+          <li class="docs-route"><code>POST /api/cards/&lt;id&gt;/move</code><span><code>{"listId":"…","index":2}</code>, the drag order as the server keeps it</span></li>
+          <li class="docs-route"><code>POST /api/cards/&lt;id&gt;/comments</code><span>a comment with a server timestamp</span></li>
+          <li class="docs-route"><code>POST /api/import</code><span>a board file from the export route, with fresh ids</span></li>
+        </ul>
+        <p class="docs-p">writes take <code>application/json</code> and the <code>x-csrf</code> header. a wrong host is <code>421</code>, a wrong origin or a bad token is <code>403</code>, a wrong body is <code>415</code>, an oversized body is <code>413</code> and a value over its limit is <code>400</code>.</p>
+      </section>
+
+      <section class="docs-section">
         <h2 class="docs-h2">alerts</h2>
         <p class="docs-p">server and service alerts, with push, discord and webhook channels. channel secrets are masked in every answer.</p>
         <ul class="docs-routes">
@@ -100,7 +122,7 @@
 
       <section class="docs-section">
         <h2 class="docs-h2">status</h2>
-        <p class="docs-p"><a href="https://status.marko.win">status.marko.win</a> checks github api, marko.win and alerts live, and opens one detail panel at a time.</p>
+        <p class="docs-p"><a href="https://status.marko.win">status.marko.win</a> checks github api, marko.win, notes and alerts live, and opens one detail panel at a time.</p>
       </section>
     </article>
   </main>

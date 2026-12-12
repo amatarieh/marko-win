@@ -24,6 +24,14 @@ export const WATCHED = [
     note: "the public repositories site on this machine.",
   },
   {
+    key: "notes",
+    name: "notes",
+    check: "http",
+    url: "https://notes.marko.win/health",
+    link: "https://notes.marko.win/",
+    note: "slate: boards, lists and cards for one person, on this machine.",
+  },
+  {
     key: "alerts",
     name: "alerts",
     check: "http",
@@ -318,6 +326,16 @@ export function serviceDetailFrom(snapshotData, key, info = {}) {
     fields.push({ label: "route", value: "/" });
     fields.push({ label: "route", value: "/health" });
     fields.push({ label: "route", value: "/api/repos" });
+  }
+
+  if (key === "notes") {
+    fields.push({ label: "public url", value: "https://notes.marko.win/", href: "https://notes.marko.win/" });
+    fields.push({ label: "port", value: "9040" });
+    fields.push({ label: "process", value: "node, markoNotes service" });
+    fields.push({ label: "product", value: "slate" });
+    fields.push({ label: "route", value: "/health" });
+    fields.push({ label: "route", value: "/api/state" });
+    fields.push({ label: "route", value: "/api/export?board=<id>" });
   }
 
   if (key === "alerts") {

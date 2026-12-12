@@ -26,6 +26,15 @@ function snapshot() {
         link: "https://marko.win/",
       },
       {
+        key: "notes",
+        name: "notes",
+        state: "up",
+        code: 200,
+        ms: 9,
+        checkedAt,
+        link: "https://notes.marko.win/",
+      },
+      {
         key: "alerts",
         name: "alerts",
         state: "up",
@@ -93,7 +102,19 @@ test("alerts detail shows its public link, port, uptime, latest event and routes
   assert.equal(detail.fields.find((field) => field.label === "route" && field.value === "/v1/alerts/test").method, "POST");
 });
 
-test("the watched list includes alerts beside github and marko.win", () => {
-  assert.deepEqual(WATCHED.map((service) => service.key), ["github", "markowin", "alerts"]);
+test("notes detail shows its public link, port, process, product and routes", () => {
+  const detail = serviceDetailFrom(snapshot(), "notes", {});
+  assert.equal(valueOf(detail, "answer"), "200 in 9 ms");
+  assert.equal(valueOf(detail, "public url"), "https://notes.marko.win/");
+  assert.equal(detail.fields.find((field) => field.label === "public url").href, "https://notes.marko.win/");
+  assert.equal(valueOf(detail, "port"), "9040");
+  assert.equal(valueOf(detail, "process"), "node, markoNotes service");
+  assert.equal(valueOf(detail, "product"), "slate");
+  assert.equal(detail.fields.filter((field) => field.label === "route").length, 3);
+});
+
+test("the watched list includes notes beside github, marko.win and alerts", () => {
+  assert.deepEqual(WATCHED.map((service) => service.key), ["github", "markowin", "notes", "alerts"]);
+  assert.equal(WATCHED.find((service) => service.key === "notes").url, "https://notes.marko.win/health");
   assert.equal(WATCHED.find((service) => service.key === "alerts").url, "https://alerts.marko.win/");
 });

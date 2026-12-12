@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Slate: one board tool for one person, at notes.marko.win." />
+    <title>slate</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="stylesheet" href="/site.css?v=20261212-1" />
+    <link rel="stylesheet" href="/notes.css?v=20261212-6" />
+    <script src="/app.js?v=20261212-4" defer></script>
+  </head>
+  <body class="slate">
+    <a class="skip" href="#main">skip to content</a>
+
+    <header class="slate-top">
+      <div class="slate-brand">
+        <a href="#/" class="slate-mark">slate</a>
+        <span class="slate-sub">notes.marko.win</span>
+      </div>
+      <nav class="slate-nav" id="nav">
+        <a href="#/" data-nav="home">boards</a>
+        <a href="#/activity" data-nav="activity">activity</a>
+      </nav>
+      <div class="slate-actions" id="actions">
+        <form class="slate-search" id="search-form" role="search">
+          <input id="search" name="q" type="search" placeholder="search cards" aria-label="search cards" autocomplete="off" maxlength="120" />
+          <kbd aria-hidden="true">/</kbd>
+        </form>
+        <button class="slate-btn ghost" id="sign-out" type="button">sign out</button>
+      </div>
+    </header>
+
+    <main id="main" class="slate-main">
+      <section class="login" id="login" hidden>
+        <h1 class="login-title">slate</h1>
+        <p class="login-lede">boards, lists and cards for one person.</p>
+        <form class="login-form" id="login-form" novalidate>
+          <label class="login-field">
+            <span>name</span>
+            <input name="username" autocomplete="username" required maxlength="40" spellcheck="false" />
+          </label>
+          <label class="login-field">
+            <span>password</span>
+            <input name="password" type="password" autocomplete="current-password" required maxlength="200" />
+          </label>
+          <button class="slate-btn" type="submit" id="login-button">sign in</button>
+          <p class="login-error" id="login-error" role="alert"></p>
+        </form>
+        <p class="login-note">one account. no sign-up.</p>
+      </section>
+      <div id="app" hidden></div>
+    </main>
+
+    <footer class="slate-foot">
+      <span id="status" class="save-state" aria-live="polite"></span>
+      <span class="foot-meta"><a href="/health">health</a><span class="dot">·</span><span id="foot-now"></span></span>
+    </footer>
+
+    <div class="toast" id="toast" hidden>
+      <span id="toast-text"></span>
+      <button class="slate-btn small" id="toast-undo" type="button">undo</button>
+      <button class="slate-x" id="toast-close" type="button" aria-label="dismiss">×</button>
+    </div>
+
+    <div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="card" hidden>
+      <div class="sheet-head">
+        <span class="sheet-crumb" id="sheet-crumb"></span>
+        <button class="slate-x" id="sheet-close" type="button" aria-label="close">×</button>
+      </div>
+      <div class="sheet-body" id="sheet-body"></div>
+    </div>
+
+    <input type="file" id="import-file" accept="application/json,.json" hidden />
+  </body>
+</html>
