@@ -60,7 +60,7 @@
 
         <section class="alert-section alert-wide" id="rules" aria-labelledby="rules-title">
           <h2 class="alert-h2" id="rules-title">frequency rules</h2>
-          <p class="alert-lede">ignore an alert when one kind fires too often in a rolling window, or repeats inside a cooldown. a suppressed alert is never sent, but it stays in the history with the rule and the count, and one summary goes out at the end of the window. critical events are only muted when a rule says so.</p>
+          <p class="alert-lede">ignore an alert when one kind fires too often in a rolling window, or repeats inside a cooldown. a suppressed alert is never sent, but it stays in the history with the rule and the count. two or more suppressions in one window send one summary at the end. critical events are only muted when a rule says so.</p>
           <div id="rule-list" class="rule-list"></div>
           <form id="rule-form" class="rule-form" novalidate>
             <div class="alert-field">

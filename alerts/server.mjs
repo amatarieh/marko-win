@@ -75,6 +75,7 @@ import {
   ruleMatches,
   shouldSuppress,
   sinceFrom,
+  summaryKey,
   suppressionCount,
 } from "./rules.mjs";
 import { loadVapid, sendPushAll } from "./push.mjs";
@@ -631,7 +632,7 @@ function recordSuppression(check, event, channel, now) {
   stats.lastAt = now;
   state.ruleStats[rule.id] = stats;
 
-  const bucketKey = `${channel}|${rule.id}|${event.kind}|${rule.perService ? event.service : "*"}`;
+  const bucketKey = summaryKey(rule, event, channel);
   const bucket = state.summaries[bucketKey] || {
     id: newRuleId(),
     channel,
@@ -831,13 +832,16 @@ async function flushSummaries() {
       delete state.summaries[key];
       saveState();
       if (!bucket.summary) continue;
+      // One suppressed event is not a burst. Its history row is enough.
+      if (Number(bucket.count) < 2) continue;
       const channel = bucket.channel;
       if (!config.channels[channel] || !config.channels[channel].enabled) continue;
       if (isMuted(channel, bucket.kind)) continue;
       if (maintenanceActive() && bucket.level !== "critical") continue;
+      const services = Array.isArray(bucket.services) ? bucket.services : [];
       const event = makeEvent({
         kind: "alert_suppressed",
-        service: (bucket.services && bucket.services[0]) || "alerts.marko.win",
+        service: services.length === 1 ? services[0] : `${services.length || bucket.count} services`,
         state: "suppressed",
         level: bucket.level,
         message: `${bucket.count} ${EVENT_LABELS[bucket.kind] || bucket.kind} alerts ignored for frequency`,

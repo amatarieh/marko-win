@@ -89,7 +89,7 @@
           <li class="docs-route"><code>summary</code><span>the one message that replaced a suppressed burst</span></li>
           <li class="docs-route"><code>blocked</code><span>no channel takes this kind now: off, muted or in maintenance</span></li>
         </ul>
-        <p class="docs-p">a suppressed event is never sent to a channel. its row stays in the history, and one summary goes out at the end of the rule window.</p>
+        <p class="docs-p">a suppressed event is never sent to a channel. its row stays in the history. when a window holds two or more suppressions, one summary goes out at the end of it, with the count, the rule and the first and last time. a window with one suppression sends no summary.</p>
       </section>
 
       <section class="docs-section">

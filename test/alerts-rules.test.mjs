@@ -16,6 +16,7 @@ import {
   quietWindow,
   ruleMatches,
   shouldSuppress,
+  summaryKey,
   suppressionCount,
 } from "../alerts/rules.mjs";
 
@@ -132,6 +133,16 @@ test("the frequency key follows the rule scope and the channel", () => {
   assert.equal(frequencyKey(everything, event, "discord"), "rule-a|discord|service_down|github api");
   assert.equal(frequencyKey(wide, event, "discord"), "rule-b|discord|service_down|*");
   assert.notEqual(frequencyKey(wide, event, "discord"), frequencyKey(wide, event, "push"));
+});
+
+test("a summary folds every service of one kind into one message", () => {
+  const scoped = normaliseRules([{ id: "rule-wide", kind: "service_down", channel: "discord" }])[0];
+  const first = summaryKey(scoped, { kind: "service_down", service: "github api" }, "discord");
+  const second = summaryKey(scoped, { kind: "service_down", service: "marko.win" }, "discord");
+  assert.equal(first, second);
+  assert.equal(first, "discord|rule-wide|service_down");
+  assert.notEqual(first, summaryKey(scoped, { kind: "service_down", service: "github api" }, "push"));
+  assert.notEqual(first, summaryKey(scoped, { kind: "cpu_high", service: "github api" }, "discord"));
 });
 
 test("quiet hours work across midnight and end at the set time", () => {

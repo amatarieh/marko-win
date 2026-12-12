@@ -204,6 +204,12 @@ export function frequencyKey(rule, event, channel) {
   return `${rule.id}|${channel}|${event.kind}|${service}`;
 }
 
+// A summary folds every service of one kind into one message, so the burst is
+// one message and not one message per service.
+export function summaryKey(rule, event, channel) {
+  return `${channel}|${rule.id}|${event.kind}`;
+}
+
 // One occurrence is always this event. `count` says how many events of the
 // same key are inside the window, the delivered ones included.
 export function frequencyVerdict({
